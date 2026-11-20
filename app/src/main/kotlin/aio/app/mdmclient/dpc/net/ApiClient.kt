@@ -117,15 +117,32 @@ class ApiClient(private val config: AgentConfig) {
     fun postLogcat(body: JSONObject): Boolean =
         postJson("/api/v1/logcat", body) != null
 
+    /**
+     * A JSON request body, gzip-compressed once it is bigger than [GZIP_OVER] bytes. The server
+     * inflates `Content-Encoding: gzip` bodies (DecompressRequest), and the prod firewall judges the
+     * compressed size: a check-in carrying 160 apps and their icons was refused with HTTP 403 and
+     * the server never got the device's app list (0.15.3, 20 Nov 2026).
+     */
+    private fun jsonBody(payload: JSONObject, compress: Boolean = true): Pair<okhttp3.RequestBody, Boolean> {
+        val raw = payload.toString().toByteArray(Charsets.UTF_8)
+        if (!compress || raw.size <= GZIP_OVER) return raw.toRequestBody(JSON) to false
+        val out = java.io.ByteArrayOutputStream(raw.size / 4 + 64)
+        java.util.zip.GZIPOutputStream(out).use { it.write(raw) }
+        return out.toByteArray().toRequestBody(JSON) to true
+    }
+
     private fun postJson(path: String, payload: JSONObject, attempts: Int = 3): JSONObject? {
         val url = config.apiUrl(path)
         var lastErr: String? = null
+        var gzipOk = true // a server that answers 400/415 to gzip gets the plain body from then on
         repeat(attempts) { i ->
             try {
+                val (body, gz) = jsonBody(payload, gzipOk)
                 val req = Request.Builder()
                     .url(url)
                     .header("X-API-Key", config.apiKey)
-                    .post(payload.toString().toRequestBody(JSON))
+                    .apply { if (gz) header("Content-Encoding", "gzip") }
+                    .post(body)
                     .build()
                 http.newCall(req).execute().use { resp ->
                     when {
@@ -140,6 +157,7 @@ class ApiClient(private val config: AgentConfig) {
                             onUnauthorized?.invoke()
                             return null
                         }
+                        gz && (resp.code == 400 || resp.code == 415) -> { gzipOk = false; lastErr = "HTTP ${resp.code} (gzip refused)" }
                         else -> lastErr = "HTTP ${resp.code}"
                     }
                 }
@@ -162,10 +180,12 @@ class ApiClient(private val config: AgentConfig) {
     /** POST a JSON body and keep the server's error message on a refusal. */
     fun postForAnswer(path: String, payload: JSONObject, readSeconds: Long = 30): Answer = try {
         val client = http.newBuilder().readTimeout(readSeconds, TimeUnit.SECONDS).build()
+        val (body, gz) = jsonBody(payload)
         val req = Request.Builder()
             .url(config.apiUrl(path))
             .header("X-API-Key", config.apiKey)
-            .post(payload.toString().toRequestBody(JSON))
+            .apply { if (gz) header("Content-Encoding", "gzip") }
+            .post(body)
             .build()
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
@@ -220,6 +240,8 @@ class ApiClient(private val config: AgentConfig) {
 
     companion object {
         private const val TAG = "ApiClient"
+        /** Bodies above this many bytes go out gzipped. */
+        private const val GZIP_OVER = 2048
         private val JSON = "application/json; charset=utf-8".toMediaType()
     }
 }
