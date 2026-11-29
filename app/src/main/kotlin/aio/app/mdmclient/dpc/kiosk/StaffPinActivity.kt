@@ -36,6 +36,9 @@ import aio.app.mdmclient.dpc.device.KioskManager
  *
  * Works by touch and by D-pad (TV boxes): every key is a focusable button with a white ring
  * when focused, and digits on a remote or a keyboard type too.
+ *
+ * With no staff PIN on the device (0.18.1: there is no built-in one) the pad says exit is
+ * disabled, greys its keys and accepts nothing: only the dashboard unlocks the device.
  */
 class StaffPinActivity : Activity() {
 
@@ -44,11 +47,14 @@ class StaffPinActivity : Activity() {
     private lateinit var status: TextView
     private val keys = mutableListOf<Button>()
     private val main = Handler(Looper.getMainLooper())
+    /** No staff PIN on this device: exit is disabled. */
+    private var noPin = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
+        noPin = !StaffMode.hasPin(this)
         setContentView(pad())
     }
 
@@ -116,13 +122,21 @@ class StaffPinActivity : Activity() {
         if (landscape) col.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
         col.addView(label("STAFF UNLOCK", 12f, medium = true, color = C_KICKER).apply { letterSpacing = 0.14f },
             margins(top = if (landscape) 0 else 26))
-        col.addView(label(if (landscape) "Enter the\nvenue PIN" else "Enter the venue PIN", if (landscape) 36f else 28f, medium = true).apply {
+        val headline = when {
+            noPin -> if (landscape) "Staff exit\nis off" else "Staff exit is off"
+            landscape -> "Enter the\nvenue PIN"
+            else -> "Enter the venue PIN"
+        }
+        col.addView(label(headline, if (landscape) 36f else 28f, medium = true).apply {
             setLineSpacing(0f, 1.05f)
             if (!landscape) gravity = Gravity.CENTER
         }, margins(top = 6))
         col.addView(label(
-            if (landscape) "The device leaves guest mode until you switch it back. Your manager has the PIN."
-            else "Leaves guest mode until you switch it back.",
+            when {
+                noPin -> "This device has no exit PIN. Ask your administrator to unlock this device."
+                landscape -> "The device leaves guest mode until you switch it back. Your manager has the PIN."
+                else -> "Leaves guest mode until you switch it back."
+            },
             15f, alpha = 0.62f,
         ).apply { if (!landscape) gravity = Gravity.CENTER; maxWidth = dp(340) }, margins(top = 10))
         if (landscape) {
@@ -221,6 +235,7 @@ class StaffPinActivity : Activity() {
     }
 
     private fun press(k: String) {
+        if (noPin) return
         if (StaffMode.isLockedOut(this)) { refreshLockout(); return }
         when (k) {
             DEL -> if (code.isNotEmpty()) code.setLength(code.length - 1)
@@ -234,7 +249,7 @@ class StaffPinActivity : Activity() {
     }
 
     private fun submit() {
-        if (code.isEmpty()) return
+        if (noPin || code.isEmpty()) return
         val ok = StaffMode.verify(this, code.toString())
         code.setLength(0)
         if (!ok) {
@@ -250,6 +265,11 @@ class StaffPinActivity : Activity() {
     }
 
     private fun refreshLockout() {
+        if (noPin) {
+            keys.forEach { it.alpha = 0.35f; it.isEnabled = false }
+            status.text = "Exit is disabled. Ask your administrator to unlock this device."
+            return
+        }
         val ms = StaffMode.lockoutRemainingMs(this)
         keys.forEach { it.alpha = if (ms > 0) 0.35f else if (it.text == DEL) 0.8f else 1f; it.isEnabled = ms <= 0 }
         if (ms <= 0) {

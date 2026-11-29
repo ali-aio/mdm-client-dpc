@@ -95,7 +95,7 @@ class CommandExecutor(
             Log.i(TAG, "lost mode is switched off on the server: lifting it")
             lostMode.exit()
         }
-        // Staff mode (0.10.0): the venue's staff PIN, the answer to an exit, and whether the
+        // Staff mode (0.10.0): the staff PIN (or no_pin: none, 0.18.1), the answer to an exit, and whether the
         // lock is back on at the server (which answers a re-lock done on the device).
         StaffMode.applyServer(
             ctx,
@@ -103,6 +103,7 @@ class CommandExecutor(
             cfg.optLong("offline_exit_ack", 0),
             if (cfg.has("kiosk_enabled")) cfg.optBoolean("kiosk_enabled") else null,
             cfg.optJSONObject("offline_exit")?.let { if (it.has("venue")) it.optString("venue") else null },
+            noPin = cfg.optJSONObject("offline_exit")?.optBoolean("no_pin", false) == true,
         )
         // While lost, the lock is stored but not applied: applying it would put the locked
         // app back over the lost screen. Lifting lost mode applies it then.

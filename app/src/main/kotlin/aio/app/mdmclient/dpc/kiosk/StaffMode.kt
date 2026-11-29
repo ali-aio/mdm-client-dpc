@@ -11,8 +11,10 @@ import aio.app.mdmclient.dpc.AgentConfig
  * app normally, with a "Back to guest mode" pill that locks it again.
  *
  * It speaks the tablets' protocol, so the server needs nothing new for it:
- *  - offline_exit.pin    the venue's staff PIN (default 147147, like the tablets); kept on
- *                        the device only as a salted hash (0.18.0, [PinHash])
+ *  - offline_exit.pin    the profile's exit PIN or the venue's staff PIN; kept on the device
+ *                        only as a salted hash (0.18.0, [PinHash]). There is no built-in
+ *                        PIN (0.18.1, [StaffPin]): with none, staff mode is disabled
+ *  - offline_exit.no_pin true: no PIN applies to this device any more (drop the stored one)
  *  - offline_exit_at     reported once staff mode starts; the server answers with the lock
  *                        off and offline_exit_ack, and raises the "taken out on site" alert
  *  - kiosk_staff_mode    true while staff mode is on (the dashboard's Staff mode chip)
@@ -26,8 +28,9 @@ import aio.app.mdmclient.dpc.AgentConfig
 object StaffMode {
     private const val PREFS = "mdm_staff"
     private const val K_PIN = "pin"                // before 0.18.0: the PIN as typed (migrated, then removed)
-    private const val K_PIN_HASH = "pin_hash"      // PinHash of the PIN, "" = DEFAULT_PIN
+    private const val K_PIN_HASH = "pin_hash"      // PinHash of the PIN, "" = none (until 0.18.1: the built-in PIN)
     private const val K_PIN_LEN = "pin_len"        // its length, for the pad's dots
+    private const val K_PIN_V = "pin_v"            // 2: 0.18.1's upgrade (no built-in PIN) done
     private const val K_RELOCK_DEADLINE = "relock_deadline_ms" // staff mode ends then, 0 = never
     private const val K_VENUE = "venue"
     private const val K_PKG = "staff_pkg"          // host app staff mode left, "" = not in staff mode
@@ -38,7 +41,8 @@ object StaffMode {
     private const val K_LOCKOUT = "lockout_until"
     private const val K_LOCK_OFF = "lock_off"      // the server says locking is switched off (0.17.3)
 
-    const val DEFAULT_PIN = "147147"
+    /** The pad's dots when the device has no PIN (nothing to type anyway). */
+    private const val NO_PIN_DOTS = 6
     private const val MAX_FAILS = 5
     private const val LOCKOUT_MS = 60_000L
 
@@ -57,25 +61,40 @@ object StaffMode {
      */
     fun migratePin(ctx: Context) {
         val p = prefs(ctx)
-        val plain = p.getString(K_PIN, null) ?: return
-        val e = p.edit().remove(K_PIN)
-        if (plain.isNotEmpty() && p.getString(K_PIN_HASH, "").isNullOrEmpty()) {
-            e.putString(K_PIN_HASH, PinHash.hash(plain)).putInt(K_PIN_LEN, plain.length)
+        val plain = p.getString(K_PIN, null)
+        if (plain != null) {
+            val e = p.edit().remove(K_PIN)
+            if (plain.isNotEmpty() && p.getString(K_PIN_HASH, "").isNullOrEmpty()) {
+                e.putString(K_PIN_HASH, PinHash.hash(plain)).putInt(K_PIN_LEN, plain.length)
+            }
+            e.commit()
         }
-        e.commit()
+        // 0.18.1: no built-in PIN. A stored "" used to mean it and now means none; a stored
+        // hash of it (hashed from an older client's plain value) is dropped too, unless the
+        // server has sent that PIN since this process started.
+        if (p.getInt(K_PIN_V, 0) < 2) {
+            val before = stored(p)
+            val after = StaffPin.upgrade(before, serverSentPin = lastPinSeen != null)
+            val e = p.edit().putInt(K_PIN_V, 2)
+            if (after != before) e.putString(K_PIN_HASH, after.hash).putInt(K_PIN_LEN, after.length)
+            e.commit()
+        }
     }
+
+    private fun stored(p: SharedPreferences) = StaffPin(p.getString(K_PIN_HASH, "")!!, p.getInt(K_PIN_LEN, 0))
+
+    private fun pin(ctx: Context): StaffPin {
+        migratePin(ctx)
+        return stored(prefs(ctx))
+    }
+
+    /** Whether the device has a staff PIN at all. Without one staff mode is disabled. */
+    fun hasPin(ctx: Context): Boolean = pin(ctx).isSet
 
     /** How many digits the staff PIN has (the pad fills that many dots, then submits). */
-    fun pinLength(ctx: Context): Int {
-        migratePin(ctx)
-        return prefs(ctx).getInt(K_PIN_LEN, 0).takeIf { it > 0 } ?: DEFAULT_PIN.length
-    }
+    fun pinLength(ctx: Context): Int = pin(ctx).length.takeIf { it > 0 } ?: NO_PIN_DOTS
 
-    private fun pinMatches(ctx: Context, code: String): Boolean {
-        migratePin(ctx)
-        val hash = prefs(ctx).getString(K_PIN_HASH, "")!!
-        return if (hash.isEmpty()) code == DEFAULT_PIN else PinHash.matches(code, hash)
-    }
+    private fun pinMatches(ctx: Context, code: String): Boolean = pin(ctx).accepts(code)
 
     /** When staff mode ends by itself (epoch ms), 0 = never or not in staff mode. */
     fun relockDeadline(ctx: Context): Long = prefs(ctx).getLong(K_RELOCK_DEADLINE, 0)
@@ -112,19 +131,19 @@ object StaffMode {
         if (had) onChange?.invoke()
     }
 
-    /** The server's offline_exit block (a venue PIN) and offline_exit_ack. */
-    fun applyServer(ctx: Context, offlineExitPin: String?, ack: Long, kioskEnabled: Boolean?, venue: String? = null) {
+    /**
+     * The server's offline_exit block (the PIN, no_pin) and offline_exit_ack. A blank PIN
+     * without no_pin (a server that can't open the one it has) keeps the PIN the device has;
+     * with no_pin the device has none now and staff mode is disabled.
+     */
+    fun applyServer(ctx: Context, offlineExitPin: String?, ack: Long, kioskEnabled: Boolean?, venue: String? = null, noPin: Boolean = false) {
         val p = prefs(ctx)
-        // A blank PIN (a server that can't open the one it has) keeps the PIN the device has.
-        if (!offlineExitPin.isNullOrBlank() && offlineExitPin != lastPinSeen) {
-            migratePin(ctx)
-            val hash = p.getString(K_PIN_HASH, "")!!
-            val same = if (hash.isEmpty()) offlineExitPin == DEFAULT_PIN else PinHash.matches(offlineExitPin, hash)
-            if (!same) {
-                p.edit().putString(K_PIN_HASH, if (offlineExitPin == DEFAULT_PIN) "" else PinHash.hash(offlineExitPin))
-                    .putInt(K_PIN_LEN, offlineExitPin.length).commit()
-            }
-            lastPinSeen = offlineExitPin
+        val sent = !offlineExitPin.isNullOrBlank()
+        if ((sent && offlineExitPin != lastPinSeen) || (!sent && noPin)) {
+            val before = pin(ctx)
+            val after = StaffPin.fromServer(before, offlineExitPin, noPin)
+            if (after != before) p.edit().putString(K_PIN_HASH, after.hash).putInt(K_PIN_LEN, after.length).commit()
+            lastPinSeen = if (sent) offlineExitPin else null
         }
         val e = p.edit()
         if (venue != null) e.putString(K_VENUE, venue)
@@ -160,8 +179,9 @@ object StaffMode {
     fun isLockedOut(ctx: Context): Boolean = System.currentTimeMillis() < prefs(ctx).getLong(K_LOCKOUT, 0)
     fun lockoutRemainingMs(ctx: Context): Long = (prefs(ctx).getLong(K_LOCKOUT, 0) - System.currentTimeMillis()).coerceAtLeast(0)
 
-    /** Checks a PIN; five wrong ones in a row wait a minute. */
+    /** Checks a PIN; five wrong ones in a row wait a minute. Never true without a PIN. */
     fun verify(ctx: Context, code: String): Boolean {
+        if (!hasPin(ctx)) return false // no PIN: exit is disabled, nothing to count
         if (isLockedOut(ctx)) return false
         val p = prefs(ctx)
         if (pinMatches(ctx, code)) {

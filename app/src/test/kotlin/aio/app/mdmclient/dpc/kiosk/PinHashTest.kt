@@ -15,7 +15,7 @@ class PinHashTest {
     }
 
     @Test fun saltedPerHash() {
-        assertNotEquals(PinHash.hash("147147"), PinHash.hash("147147"))
+        assertNotEquals(PinHash.hash("482913"), PinHash.hash("482913"))
     }
 
     @Test fun malformedNeverMatches() {
