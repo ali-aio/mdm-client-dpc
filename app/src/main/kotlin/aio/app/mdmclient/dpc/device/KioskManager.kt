@@ -10,6 +10,7 @@ import android.util.Log
 import aio.app.mdmclient.dpc.AgentConfig
 import aio.app.mdmclient.dpc.DeviceOwner
 import aio.app.mdmclient.dpc.kiosk.KioskHostActivity
+import aio.app.mdmclient.dpc.kiosk.LockFeatures
 import aio.app.mdmclient.dpc.kiosk.StaffMode
 
 /**
@@ -17,8 +18,11 @@ import aio.app.mdmclient.dpc.kiosk.StaffMode
  * app takes actual lock-task (screen pinning), which only an app in the task can start — so we
  * pin our own [KioskHostActivity] (set as Home) and host the target app on top of it:
  *   - setLockTaskPackages     — permit the target app (+ our agent) in lock task
- *   - setLockTaskFeatures(NONE) — hide home/recents/notifications/keyguard while pinned
- *   - setStatusBarDisabled    — kill the pull-down shade + quick settings
+ *   - setLockTaskFeatures     — what stays usable while pinned: the lock profile's features
+ *                               (0.18.0, kiosk_features), else NONE (home/recents/
+ *                               notifications/keyguard/power menu all hidden)
+ *   - setStatusBarDisabled    — kill the pull-down shade + quick settings, unless the profile
+ *                               lets the status bar's info or the notifications through
  *   - addPersistentPreferredActivity(HOME → KioskHostActivity) — Home button + boot land in our
  *     host, which startLockTask()s (disabling the nav bar) and relaunches the target
  * The host does the pinning; this class just installs the policy and kicks it off.
@@ -28,10 +32,10 @@ class KioskManager(private val ctx: Context, private val deviceOwner: DeviceOwne
     /** The lock the device should be in: the config's, or staff mode's (see [StaffMode.lockedTo]). */
     fun apply(config: AgentConfig) {
         val target = StaffMode.lockedTo(ctx, config)
-        apply(target != null, target.orEmpty())
+        apply(target != null, target.orEmpty(), LockFeatures.flags(config.kioskFeaturesJson))
     }
 
-    fun apply(enabled: Boolean, allowedPackages: List<String>) {
+    fun apply(enabled: Boolean, allowedPackages: List<String>, features: Int = DevicePolicyManager.LOCK_TASK_FEATURE_NONE) {
         if (!deviceOwner.isDeviceOwner) {
             Log.w(TAG, "not device owner; cannot apply app lock")
             return
@@ -43,8 +47,9 @@ class KioskManager(private val ctx: Context, private val deviceOwner: DeviceOwne
         if (enabled) {
             setHostEnabled(host, true) // make our host a valid Home candidate
             dpm.setLockTaskPackages(admin, (allowedPackages + ctx.packageName).toTypedArray())
-            runCatching { dpm.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_NONE) }
-            runCatching { dpm.setStatusBarDisabled(admin, true) }
+            runCatching { dpm.setLockTaskFeatures(admin, features) }
+                .onFailure { Log.w(TAG, "lock task features $features: ${it.message}") }
+            runCatching { dpm.setStatusBarDisabled(admin, LockFeatures.statusBarDisabled(features)) }
             // Route Home (button + boot) to our pinning host.
             val homeFilter = IntentFilter(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_HOME)
@@ -56,7 +61,7 @@ class KioskManager(private val ctx: Context, private val deviceOwner: DeviceOwne
             runCatching {
                 ctx.startActivity(Intent(ctx, KioskHostActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-            Log.i(TAG, "app lock ENABLED (${allowedPackages.ifEmpty { listOf("browser") }})")
+            Log.i(TAG, "app lock ENABLED (${allowedPackages.ifEmpty { listOf("browser") }}, features=$features)")
         } else {
             // Emptying the allowlist makes the system drop out of lock task automatically.
             dpm.setLockTaskPackages(admin, emptyArray())

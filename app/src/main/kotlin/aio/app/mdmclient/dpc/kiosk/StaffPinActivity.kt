@@ -138,7 +138,7 @@ class StaffPinActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(16), dp(16), dp(20))
         }
-        dots = Dots(this, StaffMode.pin(this).length.coerceIn(4, 8))
+        dots = Dots(this, StaffMode.pinLength(this).coerceIn(4, 8))
         col.addView(dots, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(18)))
         status = label("", 14f, color = C_ERR).apply { gravity = Gravity.CENTER; minHeight = dp(20) }
         col.addView(status, margins(top = 10))
@@ -230,7 +230,7 @@ class StaffPinActivity : Activity() {
         status.text = ""
         dots.set(code.length, false)
         // A PIN of the venue's length goes in by itself, like a phone's lock screen.
-        if (k != DEL && code.length == StaffMode.pin(this).length) main.postDelayed({ submit() }, 120)
+        if (k != DEL && code.length == StaffMode.pinLength(this)) main.postDelayed({ submit() }, 120)
     }
 
     private fun submit() {

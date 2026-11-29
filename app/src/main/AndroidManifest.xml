@@ -218,6 +218,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- Staff mode's relock timer (0.18.0, kiosk/StaffRelock). -->
+        <receiver
+            android:name=".kiosk.StaffRelockReceiver"
+            android:exported="false"
+            android:directBootAware="true" />
+
         <service
             android:name=".MdmService"
             android:exported="false"

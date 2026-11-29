@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import aio.app.mdmclient.dpc.scout.NetScout
 import aio.app.mdmclient.dpc.kiosk.KioskState
 import aio.app.mdmclient.dpc.kiosk.StaffMode
+import aio.app.mdmclient.dpc.kiosk.StaffRelock
 import aio.app.mdmclient.dpc.capture.ScreenCaptureConsentActivity
 import aio.app.mdmclient.dpc.capture.ScreenCaptureService
 import aio.app.mdmclient.dpc.device.AppUsageReport
@@ -118,8 +119,13 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
             ackCommand(id, status, output = output)
         }
 
+        // The staff PIN is kept hashed since 0.18.0: hash one an older version stored as typed.
+        runCatching { StaffMode.migratePin(this) }.onFailure { Log.w(TAG, "staff PIN migration: ${it.message}") }
         // Re-enforce any persisted kiosk state after a (re)boot.
         if (deviceOwner.isDeviceOwner) executor.applyConfig(JSONObject())
+        // Staff mode that ran out while the process was gone ends now; one still running
+        // gets its alarm back (a reboot drops it).
+        if (!StaffRelock.checkDue(this)) StaffRelock.restore(this)
         startLockGuard()
 
         maybeStart()
@@ -347,6 +353,8 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         lockGuardJob = lifecycleScope.launch(Dispatchers.Main) {
             while (isActive) {
                 delay(LOCK_GUARD_MS)
+                // Staff mode's relock timer (0.18.0), in case its alarm came late or not at all.
+                runCatching { StaffRelock.checkDue(this@MdmService) }
                 if (!deviceOwner.isDeviceOwner) continue
                 val cfg = AgentConfig.get(this@MdmService)
                 if (cfg.lostOn || StaffMode.lockedTo(this@MdmService, cfg) == null) continue

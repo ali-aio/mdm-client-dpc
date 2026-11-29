@@ -181,6 +181,13 @@ object Telemetry {
             put("kiosk_staff_mode", StaffMode.isOn(ctx))
             // Whether lock task is really on (0.12.1): the config can say locked while it is not.
             runCatching { put("kiosk_active", aio.app.mdmclient.dpc.kiosk.KioskState.inLockTask(ctx)) }
+            // What a lock lets people use and the staff relock timer, as this device applies
+            // them (0.18.0): the dashboard's Lock row shows them.
+            AgentConfig.get(ctx).let { c ->
+                put("kiosk_features_applied", aio.app.mdmclient.dpc.kiosk.LockFeatures.report(
+                    aio.app.mdmclient.dpc.kiosk.LockFeatures.flags(c.kioskFeaturesJson)))
+                put("kiosk_relock_minutes", c.kioskRelockMinutes)
+            }
             StaffMode.pendingRelockAt(ctx).takeIf { it > 0 }?.let { put("kiosk_relocked_at", it) }
             // Lost-device Bluetooth (protocol B): the beacon's state while lost, and what this
             // device heard of other lost devices at its venue (only while asked to listen).

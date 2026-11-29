@@ -11,18 +11,24 @@ import aio.app.mdmclient.dpc.AgentConfig
  * app normally, with a "Back to guest mode" pill that locks it again.
  *
  * It speaks the tablets' protocol, so the server needs nothing new for it:
- *  - offline_exit.pin    the venue's staff PIN (default 147147, like the tablets)
+ *  - offline_exit.pin    the venue's staff PIN (default 147147, like the tablets); kept on
+ *                        the device only as a salted hash (0.18.0, [PinHash])
  *  - offline_exit_at     reported once staff mode starts; the server answers with the lock
  *                        off and offline_exit_ack, and raises the "taken out on site" alert
  *  - kiosk_staff_mode    true while staff mode is on (the dashboard's Staff mode chip)
  *  - kiosk_relocked_at   reported after Back to guest mode until the config has the lock on
+ *
+ *  - kiosk_relock_minutes staff mode ends by itself after this long (0.18.0, [StaffRelock])
  *
  * Until each answer arrives a stale config could undo what staff just did, so the lock the
  * device should be in is decided here ([lockedTo]) rather than straight from the config.
  */
 object StaffMode {
     private const val PREFS = "mdm_staff"
-    private const val K_PIN = "pin"
+    private const val K_PIN = "pin"                // before 0.18.0: the PIN as typed (migrated, then removed)
+    private const val K_PIN_HASH = "pin_hash"      // PinHash of the PIN, "" = DEFAULT_PIN
+    private const val K_PIN_LEN = "pin_len"        // its length, for the pad's dots
+    private const val K_RELOCK_DEADLINE = "relock_deadline_ms" // staff mode ends then, 0 = never
     private const val K_VENUE = "venue"
     private const val K_PKG = "staff_pkg"          // host app staff mode left, "" = not in staff mode
     private const val K_EXIT_AT = "exit_at"        // epoch secs, 0 = none waiting for the server
@@ -42,7 +48,37 @@ object StaffMode {
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.createDeviceProtectedStorageContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun pin(ctx: Context): String = prefs(ctx).getString(K_PIN, DEFAULT_PIN)!!.ifEmpty { DEFAULT_PIN }
+    /** The PIN the server sent last in this process, so a config frame doesn't hash it again. */
+    @Volatile private var lastPinSeen: String? = null
+
+    /**
+     * Before 0.18.0 the PIN was stored as typed: hash it and drop the digits. Runs on the
+     * service's start and before any PIN is read; a no-op once done.
+     */
+    fun migratePin(ctx: Context) {
+        val p = prefs(ctx)
+        val plain = p.getString(K_PIN, null) ?: return
+        val e = p.edit().remove(K_PIN)
+        if (plain.isNotEmpty() && p.getString(K_PIN_HASH, "").isNullOrEmpty()) {
+            e.putString(K_PIN_HASH, PinHash.hash(plain)).putInt(K_PIN_LEN, plain.length)
+        }
+        e.commit()
+    }
+
+    /** How many digits the staff PIN has (the pad fills that many dots, then submits). */
+    fun pinLength(ctx: Context): Int {
+        migratePin(ctx)
+        return prefs(ctx).getInt(K_PIN_LEN, 0).takeIf { it > 0 } ?: DEFAULT_PIN.length
+    }
+
+    private fun pinMatches(ctx: Context, code: String): Boolean {
+        migratePin(ctx)
+        val hash = prefs(ctx).getString(K_PIN_HASH, "")!!
+        return if (hash.isEmpty()) code == DEFAULT_PIN else PinHash.matches(code, hash)
+    }
+
+    /** When staff mode ends by itself (epoch ms), 0 = never or not in staff mode. */
+    fun relockDeadline(ctx: Context): Long = prefs(ctx).getLong(K_RELOCK_DEADLINE, 0)
     /** The venue whose PIN the pad wants ("" when the device has none or the server is older). */
     fun venue(ctx: Context): String = prefs(ctx).getString(K_VENUE, "")!!
     fun staffPackage(ctx: Context): String = prefs(ctx).getString(K_PKG, "")!!
@@ -70,15 +106,27 @@ object StaffMode {
         val had = isOn(ctx) || pendingRelockAt(ctx) > 0
         p.edit().putBoolean(K_LOCK_OFF, true)
             .putString(K_PKG, "").putLong(K_RELOCK_AT, 0).putString(K_RELOCK_PKG, "").putLong(K_EXIT_AT, 0)
+            .putLong(K_RELOCK_DEADLINE, 0)
             .commit()
+        StaffRelock.cancel(ctx)
         if (had) onChange?.invoke()
     }
 
     /** The server's offline_exit block (a venue PIN) and offline_exit_ack. */
     fun applyServer(ctx: Context, offlineExitPin: String?, ack: Long, kioskEnabled: Boolean?, venue: String? = null) {
         val p = prefs(ctx)
+        // A blank PIN (a server that can't open the one it has) keeps the PIN the device has.
+        if (!offlineExitPin.isNullOrBlank() && offlineExitPin != lastPinSeen) {
+            migratePin(ctx)
+            val hash = p.getString(K_PIN_HASH, "")!!
+            val same = if (hash.isEmpty()) offlineExitPin == DEFAULT_PIN else PinHash.matches(offlineExitPin, hash)
+            if (!same) {
+                p.edit().putString(K_PIN_HASH, if (offlineExitPin == DEFAULT_PIN) "" else PinHash.hash(offlineExitPin))
+                    .putInt(K_PIN_LEN, offlineExitPin.length).commit()
+            }
+            lastPinSeen = offlineExitPin
+        }
         val e = p.edit()
-        if (!offlineExitPin.isNullOrBlank()) e.putString(K_PIN, offlineExitPin)
         if (venue != null) e.putString(K_VENUE, venue)
         if (ack > 0 && ack == p.getLong(K_EXIT_AT, 0)) e.putLong(K_EXIT_AT, 0)
         // The lock is back on at the server: the re-lock is answered.
@@ -86,7 +134,8 @@ object StaffMode {
         e.apply()
         // Someone locked it again from the dashboard after the exit was answered: staff mode ends.
         if (kioskEnabled == true && isOn(ctx) && pendingExitAt(ctx) == 0L) {
-            p.edit().putString(K_PKG, "").apply()
+            p.edit().putString(K_PKG, "").putLong(K_RELOCK_DEADLINE, 0).apply()
+            StaffRelock.cancel(ctx)
             onChange?.invoke()
         }
     }
@@ -115,7 +164,7 @@ object StaffMode {
     fun verify(ctx: Context, code: String): Boolean {
         if (isLockedOut(ctx)) return false
         val p = prefs(ctx)
-        if (code == pin(ctx)) {
+        if (pinMatches(ctx, code)) {
             p.edit().putInt(K_FAILS, 0).apply()
             return true
         }
@@ -128,27 +177,36 @@ object StaffMode {
         return false
     }
 
-    /** The right PIN: staff mode on, remembering the app it was locked to. */
+    /**
+     * The right PIN: staff mode on, remembering the app it was locked to. With a relock timer
+     * (the profile's kiosk_relock_minutes) it ends by itself that many minutes from now.
+     */
     fun enter(ctx: Context, hostPackage: String) {
+        val minutes = AgentConfig.get(ctx).kioskRelockMinutes
+        val deadline = if (minutes > 0) System.currentTimeMillis() + minutes * 60_000L else 0L
         prefs(ctx).edit()
             .putString(K_PKG, hostPackage.ifEmpty { ctx.packageName })
             .putLong(K_EXIT_AT, System.currentTimeMillis() / 1000)
             .putLong(K_RELOCK_AT, 0).putString(K_RELOCK_PKG, "")
+            .putLong(K_RELOCK_DEADLINE, deadline)
             .commit()
+        if (deadline > 0) StaffRelock.schedule(ctx, deadline) else StaffRelock.cancel(ctx)
         onChange?.invoke()
     }
 
     /** Back to guest mode: lock the app staff mode left, and say so until the server agrees. */
     fun backToGuest(ctx: Context): String {
         val pkg = staffPackage(ctx)
+        StaffRelock.cancel(ctx)
         if (lockOff(ctx)) {
             // Nothing to go back to: just leave staff mode.
-            prefs(ctx).edit().putString(K_PKG, "").putLong(K_EXIT_AT, 0).commit()
+            prefs(ctx).edit().putString(K_PKG, "").putLong(K_EXIT_AT, 0).putLong(K_RELOCK_DEADLINE, 0).commit()
             onChange?.invoke()
             return ""
         }
         prefs(ctx).edit()
             .putString(K_PKG, "")
+            .putLong(K_RELOCK_DEADLINE, 0)
             .putLong(K_RELOCK_AT, System.currentTimeMillis() / 1000)
             .putString(K_RELOCK_PKG, pkg)
             .commit()

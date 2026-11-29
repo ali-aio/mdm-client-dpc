@@ -130,6 +130,20 @@ class AgentConfig private constructor(private val ctx: Context) {
         get() = prefs.getString(KEY_KIOSK_URL_ALLOW, "[]")!!
         set(value) = prefs.edit().putString(KEY_KIOSK_URL_ALLOW, value.ifBlank { "[]" }).apply()
 
+    /**
+     * What a locked device still lets people use (0.18.0): the server's `kiosk_features`
+     * object as JSON, "" when the server sent none (an older server, or a bitmask): then
+     * everything stays hidden, the lock as it always was. See kiosk/LockFeatures.
+     */
+    var kioskFeaturesJson: String
+        get() = prefs.getString(KEY_KIOSK_FEATURES, "")!!
+        set(value) = prefs.edit().putString(KEY_KIOSK_FEATURES, value).apply()
+
+    /** Minutes after which staff mode ends by itself (0.18.0, kiosk_relock_minutes); 0 = never. */
+    var kioskRelockMinutes: Int
+        get() = prefs.getInt(KEY_KIOSK_RELOCK_MIN, 0)
+        set(value) = prefs.edit().putInt(KEY_KIOSK_RELOCK_MIN, value.coerceIn(0, 1440)).apply()
+
     /** Server-controlled switch for location telemetry (off = never touch location APIs). */
     var locationEnabled: Boolean
         get() = prefs.getBoolean(KEY_LOCATION_ENABLED, false)
@@ -231,6 +245,14 @@ class AgentConfig private constructor(private val ctx: Context) {
         if (cfg.has("kiosk_packages")) kioskPackagesJson = cfg.optJSONArray("kiosk_packages")?.toString().orEmpty()
         if (cfg.has("kiosk_url")) kioskUrl = cfg.optString("kiosk_url", "")
         if (cfg.has("kiosk_url_allow")) kioskUrlAllowJson = cfg.optJSONArray("kiosk_url_allow")?.toString().orEmpty()
+        // Lock features and the staff relock timer (0.18.0). Only the object form counts (the
+        // firmware client's kiosk_features is a number); a whole config (one that carries
+        // kiosk_enabled) without them means none: everything hidden, no timer.
+        val features = cfg.optJSONObject("kiosk_features")
+        if (features != null) kioskFeaturesJson = features.toString()
+        else if (cfg.has("kiosk_enabled")) kioskFeaturesJson = ""
+        if (cfg.has("kiosk_relock_minutes")) kioskRelockMinutes = cfg.optInt("kiosk_relock_minutes", 0)
+        else if (cfg.has("kiosk_enabled")) kioskRelockMinutes = 0
         if (cfg.has("update_policy")) {
             updatePolicyJson = cfg.optJSONObject("update_policy")?.toString().orEmpty()
         }
@@ -282,6 +304,8 @@ class AgentConfig private constructor(private val ctx: Context) {
         private const val KEY_KIOSK_PACKAGES = "kiosk_packages"
         private const val KEY_KIOSK_URL = "kiosk_url"
         private const val KEY_KIOSK_URL_ALLOW = "kiosk_url_allow"
+        private const val KEY_KIOSK_FEATURES = "kiosk_features"
+        private const val KEY_KIOSK_RELOCK_MIN = "kiosk_relock_minutes"
         private const val KEY_LOCATION_ENABLED = "location_enabled"
         private const val KEY_NETWORK_CONFIG = "network_config"
         private const val KEY_PENDING_UPDATE = "pending_update"
