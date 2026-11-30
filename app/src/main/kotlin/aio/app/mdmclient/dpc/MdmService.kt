@@ -13,11 +13,11 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import aio.app.mdmclient.dpc.scout.NetScout
 import aio.app.mdmclient.dpc.kiosk.KioskState
 import aio.app.mdmclient.dpc.kiosk.StaffMode
 import aio.app.mdmclient.dpc.capture.ScreenCaptureConsentActivity
 import aio.app.mdmclient.dpc.capture.ScreenCaptureService
-import aio.app.mdmclient.dpc.device.AppUsageReport
 import aio.app.mdmclient.dpc.device.BleListener
 import aio.app.mdmclient.dpc.device.BleProtocol
 import aio.app.mdmclient.dpc.device.ScreenControl
@@ -143,6 +143,8 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
 
     /** Connect if configured; if we only hold an enrollment token, exchange it first. */
     private fun maybeStart() {
+        // A vendor image may carry the server and an enrollment token (FactoryConfig).
+        if (!config.isConfigured && !config.needsEnrollment) FactoryConfig.seedIfFresh(config)
         when {
             config.isConfigured -> startTransport()
             config.needsEnrollment -> enrollThenStart()
@@ -283,7 +285,9 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         wantConnected = true
         connectWs()
         startCheckinLoop()
-        startAppUsageLoop()
+        // App usage reports ended in 0.18.0 (the server stopped keeping them on 26 Nov 2026):
+        // drop what the old loop stored.
+        runCatching { createDeviceProtectedStorageContext().deleteSharedPreferences("app_usage") }
         startWatchdog()
         startCommandPollLoop()
         startBleListenLoop()
@@ -444,20 +448,6 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         }
     }
 
-    /** Per-app usage every AppUsageReport.INTERVAL_MS (0.6.0); the window waits for a 200. */
-    private fun startAppUsageLoop() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            delay(2 * 60 * 1000L)
-            while (isActive && wantConnected) {
-                runCatching {
-                    val (body, to) = AppUsageReport.build(this@MdmService, DeviceIdentity.serial(this@MdmService))
-                    if (api.appUsage(body)) AppUsageReport.sent(this@MdmService, to)
-                }.onFailure { Log.w(TAG, "app usage: ${it.message}") }
-                delay(AppUsageReport.INTERVAL_MS)
-            }
-        }
-    }
-
     private fun startCheckinLoop() {
         lifecycleScope.launch(Dispatchers.IO) {
             while (isActive && wantConnected) {
@@ -501,7 +491,9 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         }
         resp.optJSONObject("config")?.let { executor.applyConfig(it) }
         // Free backup channel: if the response already carries queued work, run it rather
-        // than waiting for the next poll.
+        // than waiting for the next poll. It is a command poll too, so the floor poll below
+        // need not ask again (API audit, 27 Nov 2026: the two ran side by side).
+        lastCommandPollAt = SystemClock.elapsedRealtime()
         runHttpCommands(resp)
     }
 
@@ -589,6 +581,18 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
             "logcat_request" -> lifecycleScope.launch(Dispatchers.IO) { logcat.oneShot(msg) }
             "start_logcat_stream" -> logcat.startStream(msg)
             "stop_logcat_stream" -> logcat.stopStream(msg.optString("request_id"))
+            // Scout (0.17.0): sweep the venue network for devices that trust the fleet adb
+            // key, and on the server's say-so enrol one (NetScout, the firmware client's copy).
+            // Frames back are dropped while the socket is down; the server retries a scan.
+            "net_scan" -> lifecycleScope.launch(Dispatchers.IO) {
+                try { NetScout.scan(this@MdmService, msg) { sendScoutFrame(it) } }
+                catch (e: Exception) { Log.e(TAG, "net_scan error: ${e.message}") }
+            }
+            "net_scan_cancel" -> NetScout.cancelScan(msg.optString("session"))
+            "net_enroll" -> lifecycleScope.launch(Dispatchers.IO) {
+                try { NetScout.enroll(this@MdmService, msg) { sendScoutFrame(it) } }
+                catch (e: Exception) { Log.e(TAG, "net_enroll error: ${e.message}") }
+            }
             else -> Log.d(TAG, "unhandled WS type=${msg.optString("type")}")
         }
     }
@@ -617,6 +621,10 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
     // ---- Acker ----
 
     override fun sendWs(msg: JSONObject): Boolean = ws.send(msg)
+
+    private fun sendScoutFrame(frame: JSONObject) {
+        if (!ws.send(frame)) Log.w(TAG, "scout frame dropped (WS down)")
+    }
 
     override fun sendBinary(bytes: ByteString): Boolean = ws.sendBinary(bytes)
 
@@ -717,13 +725,17 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         private const val RESTART_SPREAD_MS = 30_000L
         private const val OFFLINE_SAMPLE_MS = 5 * 60 * 1000L
         private const val OFFLINE_BATCH = 200
-        /** Full HTTP keyframe cadence while the WS is live (the firmware client's safety net). */
-        private const val HTTP_SAFETY_NET_MS = 5 * 60_000L
+        /** Full HTTP keyframe cadence while the WS is live (the firmware client's safety net).
+         *  15 minutes since 0.19.0 (was 5): the socket carries telemetry and commands, and the
+         *  server's device-traffic counts showed this check-in as a third of all requests. */
+        private const val HTTP_SAFETY_NET_MS = 15 * 60_000L
         // Command poll cadence while there is no usable socket. Telemetry keeps its own
         // five-minute keyframe: this dial is command latency, nothing else.
         private const val COMMAND_POLL_MS = 60_000L
-        /** Poll at least this often even with an open socket — see the floor check. */
-        private const val COMMAND_POLL_FLOOR_MS = 5 * 60_000L
+        /** Poll at least this often even with an open socket — see the floor check. The HTTP
+         *  check-in counts as a poll (it carries the queued commands), so with the socket up
+         *  this is one request per 15 minutes, not two per 5 (0.19.0). */
+        private const val COMMAND_POLL_FLOOR_MS = HTTP_SAFETY_NET_MS
         /** Watchdog poll cadence. */
         private const val WATCHDOG_CHECK_MS = 30_000L
         private const val LOCK_GUARD_MS = 30_000L

@@ -59,6 +59,15 @@ class ScreenCaptureService : Service() {
     private var sessionFps = 15
     private var sessionBitrate = 2_000_000
     private var sessionQuality = 70
+    // The video format of this session: H.264, or VP8 for browsers that have no H.264
+    // decoder (Zen, Edge on Linux; prototype 0.17.1, 25 Nov 2026).
+    private var sessionMime = MediaFormat.MIMETYPE_VIDEO_AVC
+    // Encode stats, logged every 5 s: frames out, encode delay (input to output), bytes.
+    private var statFrames = 0
+    private var statBytes = 0L
+    private var statDelaySumUs = 0L
+    private var statDelayMaxUs = 0L
+    private var statStartMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -122,6 +131,7 @@ class ScreenCaptureService : Service() {
 
         running = true
         sessionDpi = dpi; sessionFps = fps; sessionBitrate = bitrate; sessionQuality = quality
+        sessionMime = if (codecName == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8 else MediaFormat.MIMETYPE_VIDEO_AVC
         if (codecName == "jpeg") {
             startJpeg(proj, w, h, dpi, fps, quality)
             Log.i(TAG, "capture started ${w}x$h @${fps}fps codec=jpeg")
@@ -133,7 +143,7 @@ class ScreenCaptureService : Service() {
             // The operator would otherwise sit on "Waking the device screen" for good: the
             // session is up but no frame ever comes. Stills are slower but always work, and
             // the dashboard tells the two apart per frame.
-            Log.w(TAG, "H.264 unavailable (${e.message}); streaming JPEG stills instead")
+            Log.w(TAG, "$sessionMime unavailable (${e.message}); streaming JPEG stills instead")
             releaseEncoder()
             val (jw, jh) = capLongSide(w, h, JPEG_FALLBACK_MAX)
             startJpeg(proj, jw, jh, dpi, fps, quality)
@@ -229,9 +239,28 @@ class ScreenCaptureService : Service() {
 
     /** Hardware H.264 (best on real devices) — VirtualDisplay -> MediaCodec input Surface. */
     private fun startH264(proj: MediaProjection, reqW: Int, reqH: Int, dpi: Int, fps: Int, bitrate: Int) {
-        val (name, w, h) = pickAvcEncoder(reqW, reqH)
-        Log.i(TAG, "H.264 encoder $name at ${w}x$h (asked ${reqW}x$reqH)")
-        val (enc, inputSurface) = configureEncoder(name, w, h, fps, bitrate)
+        // Each encoder that takes the size, hardware first, until one configures: the RK3568's
+        // OMX.rk.video_encoder.avc lists 528x960 as supported and then refuses it
+        // (0x80001001, 25 Nov 2026, Sunmi D2s and rk3568_r), which sent every session there
+        // to JPEG stills although Codec2's software encoder works.
+        var started: Triple<MediaCodec, Surface, Pair<Int, Int>>? = null
+        var lastErr: Exception? = null
+        for ((name, cw, ch) in encoderCandidates(sessionMime, reqW, reqH)) {
+            Log.i(TAG, "$sessionMime encoder $name at ${cw}x$ch (asked ${reqW}x$reqH)")
+            try {
+                val (e, surf) = configureEncoder(name, cw, ch, fps, bitrate)
+                started = Triple(e, surf, cw to ch)
+                break
+            } catch (e: Exception) {
+                Log.w(TAG, "$name would not start (${e.message}); trying the next encoder")
+                runCatching { codec?.release() }
+                codec = null
+                lastErr = e
+            }
+        }
+        val (enc, inputSurface, size) = started
+            ?: throw (lastErr ?: IllegalStateException("no $sessionMime encoder takes ${reqW}x$reqH or smaller"))
+        val (w, h) = size
         vdW = w; vdH = h
         virtualDisplay = proj.createVirtualDisplay(
             "mdm-capture", w, h, dpi,
@@ -242,12 +271,20 @@ class ScreenCaptureService : Service() {
 
     /** A started encoder and its input surface. Sets [codec] first so a failure releases it. */
     private fun configureEncoder(name: String, w: Int, h: Int, fps: Int, bitrate: Int): Pair<MediaCodec, Surface> {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+        val format = MediaFormat.createVideoFormat(sessionMime, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+            // The virtual display hands over every screen refresh (40-50 a second on a busy
+            // KDS); without a cap a software encoder falls behind and the picture lags by a
+            // second or more. KEY_FRAME_RATE is only a hint.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
+            }
+            if (sessionMime == MediaFormat.MIMETYPE_VIDEO_AVC) {
+                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             }
@@ -276,7 +313,7 @@ class ScreenCaptureService : Service() {
         codec = null
         configBytes = null
         try {
-            val (name, w, h) = pickAvcEncoder(vdW, vdH)
+            val (name, w, h) = pickEncoder(sessionMime, vdW, vdH)
             val (enc, surface) = configureEncoder(name, w, h, sessionFps, sessionBitrate)
             if (w != vdW || h != vdH) { vd.resize(w, h, sessionDpi); vdW = w; vdH = h }
             vd.surface = surface
@@ -368,6 +405,7 @@ class ScreenCaptureService : Service() {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                         configBytes = bytes
                     } else {
+                        noteEncoded(info.presentationTimeUs, bytes.size)
                         val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         val cfg = if (isKey) (configBytes ?: ByteArray(0)) else ByteArray(0)
                         val frame = ByteArray(1 + cfg.size + bytes.size)
@@ -379,6 +417,33 @@ class ScreenCaptureService : Service() {
                 }
                 enc.releaseOutputBuffer(index, false)
             }
+        }
+    }
+
+    /**
+     * Encode stats for the VP8 trial: frames per second out of the encoder, how long a frame
+     * took from the screen to the encoder's output (the frame's own timestamp, which the
+     * virtual display sets from the monotonic clock), and the bytes. Logged every 5 s; read
+     * back with the device's log capture.
+     */
+    private fun noteEncoded(ptsUs: Long, size: Int) {
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        if (statStartMs == 0L) statStartMs = nowMs
+        val delayUs = System.nanoTime() / 1000 - ptsUs
+        if (delayUs in 0..5_000_000) {
+            statDelaySumUs += delayUs
+            if (delayUs > statDelayMaxUs) statDelayMaxUs = delayUs
+        }
+        statFrames++; statBytes += size
+        val span = nowMs - statStartMs
+        if (span >= 5000) {
+            val fps = statFrames * 1000.0 / span
+            val avgMs = if (statFrames > 0) statDelaySumUs / 1000.0 / statFrames else 0.0
+            Log.i(TAG, String.format(java.util.Locale.US,
+                "encode stats %s %s %dx%d: %.1f fps, delay avg %.1f ms max %.1f ms, %.0f kB/s",
+                sessionMime, encoderName, vdW, vdH, fps, avgMs, statDelayMaxUs / 1000.0,
+                statBytes / 1024.0 * 1000 / span))
+            statFrames = 0; statBytes = 0; statDelaySumUs = 0; statDelayMaxUs = 0; statStartMs = nowMs
         }
     }
 
@@ -448,8 +513,13 @@ class ScreenCaptureService : Service() {
      * OMX.rk encoder takes 1920x1088. Hardware first; each gets the asked size, or the
      * largest smaller one it accepts, aspect kept.
      */
-    private fun pickAvcEncoder(w: Int, h: Int): Triple<String, Int, Int> {
-        val avc = MediaFormat.MIMETYPE_VIDEO_AVC
+    private fun pickEncoder(mime: String, w: Int, h: Int): Triple<String, Int, Int> =
+        encoderCandidates(mime, w, h).firstOrNull()
+            ?: throw IllegalStateException("no $mime encoder takes ${w}x$h or smaller")
+
+    private fun encoderCandidates(mime: String, w: Int, h: Int): List<Triple<String, Int, Int>> {
+        val avc = mime
+        val out = mutableListOf<Triple<String, Int, Int>>()
         val encoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             .filter { info -> info.isEncoder && info.supportedTypes.any { it.equals(avc, true) } }
             .filter { it.name !in badEncoders(this) }
@@ -457,9 +527,9 @@ class ScreenCaptureService : Service() {
         for (info in encoders) {
             val vc = runCatching { info.getCapabilitiesForType(avc).videoCapabilities }.getOrNull() ?: continue
             val size = fitSize(vc, w, h) ?: continue
-            return Triple(info.name, size.first, size.second)
+            out += Triple(info.name, size.first, size.second)
         }
-        throw IllegalStateException("no H.264 encoder takes ${w}x$h or smaller")
+        return out
     }
 
     private fun isSoftware(info: MediaCodecInfo): Boolean =
