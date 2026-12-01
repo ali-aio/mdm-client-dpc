@@ -13,7 +13,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
-import aio.app.mdmclient.dpc.scout.NetScout
 import aio.app.mdmclient.dpc.kiosk.KioskState
 import aio.app.mdmclient.dpc.kiosk.StaffMode
 import aio.app.mdmclient.dpc.capture.ScreenCaptureConsentActivity
@@ -581,18 +580,21 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
             "logcat_request" -> lifecycleScope.launch(Dispatchers.IO) { logcat.oneShot(msg) }
             "start_logcat_stream" -> logcat.startStream(msg)
             "stop_logcat_stream" -> logcat.stopStream(msg.optString("request_id"))
-            // Scout (0.17.0): sweep the venue network for devices that trust the fleet adb
-            // key, and on the server's say-so enrol one (NetScout, the firmware client's copy).
-            // Frames back are dropped while the socket is down; the server retries a scan.
-            "net_scan" -> lifecycleScope.launch(Dispatchers.IO) {
-                try { NetScout.scan(this@MdmService, msg) { sendScoutFrame(it) } }
-                catch (e: Exception) { Log.e(TAG, "net_scan error: ${e.message}") }
-            }
-            "net_scan_cancel" -> NetScout.cancelScan(msg.optString("session"))
-            "net_enroll" -> lifecycleScope.launch(Dispatchers.IO) {
-                try { NetScout.enroll(this@MdmService, msg) { sendScoutFrame(it) } }
-                catch (e: Exception) { Log.e(TAG, "net_enroll error: ${e.message}") }
-            }
+            // The Wi-Fi scout was removed in 0.19.3. An older server may still send its frames:
+            // close the scan or job out as failed so nothing waits on it.
+            "net_scan" -> sendWs(JSONObject().apply {
+                put("type", "net_scan_done")
+                put("session", msg.optString("session"))
+                put("hosts", 0); put("open", 0); put("accepted", 0)
+                put("error", SCOUT_GONE)
+            })
+            "net_enroll" -> sendWs(JSONObject().apply {
+                put("type", "net_enroll_done")
+                put("job", msg.optString("job"))
+                put("ok", false)
+                put("reason", SCOUT_GONE)
+            })
+            "net_scan_cancel" -> Unit
             else -> Log.d(TAG, "unhandled WS type=${msg.optString("type")}")
         }
     }
@@ -621,10 +623,6 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
     // ---- Acker ----
 
     override fun sendWs(msg: JSONObject): Boolean = ws.send(msg)
-
-    private fun sendScoutFrame(frame: JSONObject) {
-        if (!ws.send(frame)) Log.w(TAG, "scout frame dropped (WS down)")
-    }
 
     override fun sendBinary(bytes: ByteString): Boolean = ws.sendBinary(bytes)
 
@@ -720,6 +718,7 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         /** How often to look at `lost_listen` while there is nothing to listen for. */
         private const val BLE_IDLE_CHECK_MS = 30_000L
         private const val TAG = "MdmService"
+        private const val SCOUT_GONE = "Wi-Fi scout removed in this client"
         private const val NOTIF_ID = 1001
         private val BACKOFF_MS = longArrayOf(1000, 2000, 4000, 8000, 30000)
         private const val RESTART_SPREAD_MS = 30_000L
