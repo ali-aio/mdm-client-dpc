@@ -74,6 +74,8 @@ class MdmAccessibilityService : AccessibilityService(), AgentBus.InputSink {
     private val main = Handler(Looper.getMainLooper())
     private var corner: View? = null
     private var pill: View? = null
+    private var frame: View? = null
+    private var frameAnim: android.animation.ObjectAnimator? = null
     private val keyLog = ArrayDeque<Pair<Int, Long>>()
 
     // A TV box uses the D-pad code even when it claims a touchscreen: the HK1 RBOX D8 lists
@@ -158,34 +160,62 @@ class MdmAccessibilityService : AccessibilityService(), AgentBus.InputSink {
 
     private fun addPill() {
         if (pill != null) return
-        // A · Light (1 Dec 2026, as the firmware client's): a white card with a hairline and a
-        // shadow so it reads over any app, near-black "Staff mode", the way back in coral text.
-        val back = if (touch) "Back to guest mode  ›" else "enter the code again for guest mode"
-        val full = "● Staff mode   $back"
-        val span = android.text.SpannableString(full).apply {
-            setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#CF4529")), 0, 1, 0)
-            setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#A4351C")), full.length - back.length, full.length, 0)
+        // C · a coral frame (1 Dec 2026, as the firmware client's): a thin coral border round the
+        // whole screen, breathing slowly, that takes no touches, and a coral tab hanging from the
+        // top edge, "● Staff mode · Lock again" (on a TV box, the code again). The tab locks again.
+        val coral = Color.parseColor("#CF4529")
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val f = View(this).apply {
+            background = GradientDrawable().apply { setColor(Color.TRANSPARENT); setStroke(dp(3), coral) }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        runCatching {
+            wm.addView(f, overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                Gravity.TOP or Gravity.START, false).apply {
+                flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            })
+            frame = f
+            frameAnim = android.animation.ObjectAnimator.ofFloat(f, View.ALPHA, 1f, 0.55f).apply {
+                duration = 1500; repeatMode = android.animation.ValueAnimator.REVERSE
+                repeatCount = android.animation.ValueAnimator.INFINITE; start()
+            }
+        }.onFailure { Log.w(TAG, "staff frame: ${it.message}") }
+
+        val back = if (touch) "Lock again" else "Code again for guest mode"
+        val r = dp(12).toFloat()
         val tv = TextView(this).apply {
-            text = span
-            textSize = 14f
-            setTextColor(Color.parseColor("#1D1D1F"))
-            setPadding(dp(16), dp(9), dp(16), dp(9))
-            elevation = dp(6).toFloat()
-            background = GradientDrawable().apply { cornerRadius = dp(99).toFloat(); setColor(Color.WHITE); setStroke(dp(1), Color.parseColor("#E4E2DD")) }
-            contentDescription = "Staff mode. Back to guest mode"
+            text = android.text.SpannableString("●  Staff mode  ·  $back").apply {
+                setSpan(android.text.style.RelativeSizeSpan(0.6f), 0, 1, 0)
+                setSpan(android.text.style.ForegroundColorSpan(Color.argb(140, 255, 255, 255)), 13, 16, 0)
+            }
+            textSize = 11.5f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(26)
+            setPadding(dp(14), dp(4), dp(14), dp(4))
+            background = GradientDrawable().apply { setColor(coral); cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r) }
+            contentDescription = "Staff mode. $back"
             if (touch) setOnClickListener { backToGuest() }
         }
         runCatching {
-            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(tv,
-                overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.CENTER_HORIZONTAL, touch).apply { y = dp(10) })
+            wm.addView(tv, overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL, touch).apply {
+                y = 0
+                flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            })
             pill = tv
-        }.onFailure { Log.w(TAG, "staff pill: ${it.message}") }
+        }.onFailure { Log.w(TAG, "staff tab: ${it.message}") }
     }
 
     private fun removePill() {
-        pill?.let { runCatching { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(it) } }
+        frameAnim?.cancel()
+        frameAnim = null
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        frame?.let { runCatching { wm.removeView(it) } }
+        pill?.let { runCatching { wm.removeView(it) } }
+        frame = null
         pill = null
     }
 

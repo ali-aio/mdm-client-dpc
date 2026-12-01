@@ -275,7 +275,7 @@ class StaffPinActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(76), dp(76)))
         root.addView(label("Staff mode on", 28f, medium = true), margins(top = 18))
         val back = if (packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK))
-            "Enter the code again for guest mode." else "Back to guest mode from the pill at the top."
+            "Enter the code again for guest mode." else "Tap Lock again at the top for guest mode."
         root.addView(label(back, 15f, alpha = 0.62f), margins(top = 6))
         setContentView(root)
         val cfg = AgentConfig.get(this)
