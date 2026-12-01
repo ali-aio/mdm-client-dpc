@@ -158,12 +158,21 @@ class MdmAccessibilityService : AccessibilityService(), AgentBus.InputSink {
 
     private fun addPill() {
         if (pill != null) return
+        // A · Light (1 Dec 2026, as the firmware client's): a white card with a hairline and a
+        // shadow so it reads over any app, near-black "Staff mode", the way back in coral text.
+        val back = if (touch) "Back to guest mode  ›" else "enter the code again for guest mode"
+        val full = "● Staff mode   $back"
+        val span = android.text.SpannableString(full).apply {
+            setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#CF4529")), 0, 1, 0)
+            setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#A4351C")), full.length - back.length, full.length, 0)
+        }
         val tv = TextView(this).apply {
-            text = if (touch) "Staff mode   Back to guest mode  ›" else "Staff mode · enter the code again for guest mode"
+            text = span
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#1D1D1F"))
             setPadding(dp(16), dp(9), dp(16), dp(9))
-            background = GradientDrawable().apply { cornerRadius = dp(99).toFloat(); setColor(Color.argb(240, 28, 24, 40)); setStroke(dp(2), Color.parseColor("#F9674E")) }
+            elevation = dp(6).toFloat()
+            background = GradientDrawable().apply { cornerRadius = dp(99).toFloat(); setColor(Color.WHITE); setStroke(dp(1), Color.parseColor("#E4E2DD")) }
             contentDescription = "Staff mode. Back to guest mode"
             if (touch) setOnClickListener { backToGuest() }
         }

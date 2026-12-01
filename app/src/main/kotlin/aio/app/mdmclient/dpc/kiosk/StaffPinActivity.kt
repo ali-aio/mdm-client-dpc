@@ -64,12 +64,8 @@ class StaffPinActivity : Activity() {
             typeface = Typeface.create(if (medium) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
         }
 
-    private fun background() = GradientDrawable().apply {
-        gradientType = GradientDrawable.RADIAL_GRADIENT
-        colors = intArrayOf(Color.parseColor("#2C2350"), Color.parseColor("#161227"), Color.parseColor("#0F0C1C"))
-        setGradientCenter(0f, 0f)
-        gradientRadius = (maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 1.15f)
-    }
+    // A · Light (picked 1 Dec 2026, same as the firmware client): the dashboard's light grey.
+    private fun background() = GradientDrawable().apply { setColor(C_BG) }
 
     private fun pad(): View {
         val root = LinearLayout(this).apply {
@@ -80,11 +76,13 @@ class StaffPinActivity : Activity() {
         val keypad = keypadPanel()
         if (landscape) {
             root.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-            root.addView(View(this).apply { setBackgroundColor(Color.argb(18, 255, 255, 255)) },
+            root.addView(View(this).apply { setBackgroundColor(C_RULE) },
                 LinearLayout.LayoutParams(dp(1), LinearLayout.LayoutParams.MATCH_PARENT))
             root.addView(keypad, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         } else {
             root.addView(info, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            root.addView(View(this).apply { setBackgroundColor(C_RULE) },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
             root.addView(keypad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         keys.firstOrNull()?.post { keys.first().requestFocus() }
@@ -97,17 +95,18 @@ class StaffPinActivity : Activity() {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = if (landscape) Gravity.START else Gravity.CENTER_HORIZONTAL
-            setPadding(dp(if (landscape) 48 else 28), dp(if (landscape) 44 else 36), dp(if (landscape) 40 else 28), dp(if (landscape) 36 else 4))
+            setPadding(dp(if (landscape) 48 else 28), dp(if (landscape) 44 else 36), dp(if (landscape) 40 else 28), dp(if (landscape) 36 else 24))
+            setBackgroundColor(C_PANEL)
         }
         val venue = StaffMode.venue(this)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         row.addView(TextView(this).apply {
             text = initials(venue)
             textSize = 12f
-            setTextColor(C_TEXT)
+            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(C_CORAL, C_VIOLET)).apply { cornerRadius = dp(10).toFloat() }
+            background = GradientDrawable().apply { setColor(C_CORAL); cornerRadius = dp(10).toFloat() }
         }, LinearLayout.LayoutParams(dp(40), dp(40)))
         row.addView(label(venue.ifEmpty { "AIO" }, 16f, medium = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
@@ -156,7 +155,7 @@ class StaffPinActivity : Activity() {
                 isAllCaps = false
                 stateListAnimator = null
                 setPadding(0, 0, 0, 0)
-                setTextColor(C_TEXT)
+                setTextColor(if (k == GO) Color.WHITE else C_TEXT)
                 if (k == DEL) alpha = 0.8f
                 typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
                 background = keyBg(k)
@@ -179,7 +178,7 @@ class StaffPinActivity : Activity() {
             setTextColor(C_TEXT)
             alpha = 0.7f
             background = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_focused), GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setStroke(dp(2), Color.WHITE) })
+                addState(intArrayOf(android.R.attr.state_focused), GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setStroke(dp(2), C_CORAL) })
                 addState(intArrayOf(), GradientDrawable().apply { setColor(Color.TRANSPARENT) })
             }
             setOnClickListener { finish() }
@@ -193,7 +192,9 @@ class StaffPinActivity : Activity() {
         fun oval(c: Int, ring: Boolean) = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(c)
-            if (ring) setStroke(dp(3), Color.WHITE)
+            // A hairline round a white key; the D-pad ring is coral (dark on the coral key).
+            if (ring) setStroke(dp(3), if (k == GO) C_TEXT else C_CORAL)
+            else if (c == C_KEY) setStroke(dp(1), C_KEY_LINE)
         }
         addState(intArrayOf(android.R.attr.state_pressed), oval(pressed, false))
         addState(intArrayOf(android.R.attr.state_focused), oval(if (k == DEL) C_KEY else fill, true))
@@ -268,9 +269,9 @@ class StaffPinActivity : Activity() {
             gravity = Gravity.CENTER
             background = background()
         }
-        root.addView(label("✓", 34f, color = C_OK).apply {
+        root.addView(label("✓", 34f, color = C_CORAL).apply {
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.argb(46, 91, 227, 143)) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(C_CORAL_SOFT) }
         }, LinearLayout.LayoutParams(dp(76), dp(76)))
         root.addView(label("Staff mode on", 28f, medium = true), margins(top = 18))
         val back = if (packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK))
@@ -305,11 +306,11 @@ class StaffPinActivity : Activity() {
             val total = slots * 2 * r + (slots - 1) * gap
             var x = (width - total) / 2 + r
             val y = height / 2f
-            val ink = if (wrong) C_WRONG else Color.WHITE
+            val ink = if (wrong) C_WRONG else C_TEXT
             for (i in 0 until slots) {
                 paint.style = if (i < filled) Paint.Style.FILL else Paint.Style.STROKE
                 paint.strokeWidth = 2f * d
-                paint.color = if (i < filled) ink else if (wrong) C_WRONG else Color.argb(140, 255, 255, 255)
+                paint.color = if (i < filled) ink else if (wrong) C_WRONG else C_DOT_OFF
                 canvas.drawCircle(x, y, if (i < filled) r else r - d, paint)
                 x += 2 * r + gap
             }
@@ -319,15 +320,20 @@ class StaffPinActivity : Activity() {
     companion object {
         private const val DEL = "Del"
         private const val GO = "→"
-        private val C_TEXT = Color.WHITE
-        private val C_KICKER = Color.parseColor("#FFB199")
-        private val C_KEY = Color.argb(20, 255, 255, 255)
-        private val C_KEY_DN = Color.argb(48, 255, 255, 255)
-        private val C_CORAL = Color.parseColor("#F9674E")
-        private val C_CORAL_DN = Color.parseColor("#E0533B")
-        private val C_VIOLET = Color.parseColor("#7A80F6")
-        private val C_ERR = Color.parseColor("#FFC1B4")
-        private val C_WRONG = Color.parseColor("#FF8A78")
-        private val C_OK = Color.parseColor("#5BE38F")
+        // A · Light (1 Dec 2026): the dashboard's own colours, as on the firmware client.
+        private val C_BG = Color.parseColor("#F3F2EF")
+        private val C_PANEL = Color.WHITE
+        private val C_RULE = Color.parseColor("#E8E6E1")
+        private val C_TEXT = Color.parseColor("#1D1D1F")
+        private val C_KICKER = Color.parseColor("#A4351C")
+        private val C_KEY = Color.WHITE
+        private val C_KEY_LINE = Color.parseColor("#E4E2DD")
+        private val C_KEY_DN = Color.parseColor("#ECEAE5")
+        private val C_DOT_OFF = Color.parseColor("#CFCBC3")
+        private val C_CORAL = Color.parseColor("#CF4529")
+        private val C_CORAL_DN = Color.parseColor("#B53A20")
+        private val C_CORAL_SOFT = Color.parseColor("#FDEEE9")
+        private val C_ERR = Color.parseColor("#A4351C")
+        private val C_WRONG = Color.parseColor("#CF4529")
     }
 }
