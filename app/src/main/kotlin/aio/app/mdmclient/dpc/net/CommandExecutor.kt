@@ -264,10 +264,26 @@ class CommandExecutor(
             return
         }
         scope.launch(Dispatchers.IO) {
+            // Removed by hand before the command got here (0.19.4): Android would answer
+            // DELETE_FAILED_INTERNAL_ERROR, and the dashboard showed a failure for an app
+            // that is gone. The server reads "Already removed" as done.
+            if (!isInstalled(pkg)) {
+                acker.ackCommand(id, "completed", output = "Already removed: $pkg was not on the device", pkg = pkg)
+                return@launch
+            }
             val result = installer.uninstall(pkg)
             if (result.success) acker.ackCommand(id, "completed", output = "uninstalled $pkg", pkg = pkg)
+            // A failure that left the app gone is a removal (the firmware client does the same).
+            else if (!isInstalled(pkg)) acker.ackCommand(id, "completed", output = "uninstalled $pkg", pkg = pkg)
             else acker.ackCommand(id, "failed", output = result.message, pkg = pkg)
         }
+    }
+
+    private fun isInstalled(pkg: String): Boolean = try {
+        ctx.packageManager.getPackageInfo(pkg, 0)
+        true
+    } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+        false
     }
 
     private fun reboot(id: String) {

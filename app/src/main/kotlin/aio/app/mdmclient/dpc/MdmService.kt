@@ -119,6 +119,7 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         // Re-enforce any persisted kiosk state after a (re)boot.
         if (deviceOwner.isDeviceOwner) executor.applyConfig(JSONObject())
         startLockGuard()
+        watchAppChanges()
 
         maybeStart()
     }
@@ -364,6 +365,70 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         runCatching { executor.reassertLock() }.onFailure { Log.w(TAG, "re-lock: ${it.message}") }
     }
 
+    // ---- App list on change (0.19.4, 2 Dec 2026) ----
+    // DK19237X41779: an app removed by hand stayed listed for hours, because the list only
+    // travelled in the HTTP check-in (every 15 minutes with a healthy socket, and only when
+    // the set changed), and Remove on it then failed. Now any install, update or removal on
+    // the device sends the list a few seconds later, and the server can ask for it
+    // (checkin_now with send_apps).
+
+    private var appsChangedJob: Job? = null // main thread only
+    private val appsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (!wantConnected) return
+            // An update is REMOVED + ADDED + REPLACED within a second, a batch of installs
+            // several of those: wait until it settles and send the list once.
+            appsChangedJob?.cancel()
+            appsChangedJob = lifecycleScope.launch(Dispatchers.IO) {
+                delay(APPS_SETTLE_MS)
+                Log.i(TAG, "apps changed on the device: sending the app list")
+                sendAppList()
+            }
+        }
+    }
+
+    private fun watchAppChanges() {
+        runCatching {
+            registerReceiver(appsReceiver, IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            })
+        }.onFailure { Log.w(TAG, "app change receiver: ${it.message}") }
+    }
+
+    /**
+     * The full app list, now: in a telemetry frame over the socket (the server reads
+     * installed_apps from a frame as it does from a check-in), else in an HTTP check-in.
+     *
+     * The frame is a keyframe, so the server gets the whole snapshot with the list. The
+     * hash the last HTTP check-in sent is left as it is: the next check-in still carries
+     * the list if it changed since, which covers a frame lost on a half-open socket.
+     */
+    private fun sendAppList() {
+        if (!wantConnected) return
+        if (!ws.isOpen || !sendAppListOverWs()) {
+            lastKnownAppsHash = null // owed: this check-in, or the loop's next, carries it
+            doCheckin()
+        }
+    }
+
+    @Synchronized
+    private fun sendAppListOverWs(): Boolean {
+        if (!ws.isOpen) return false
+        val full = Telemetry.buildCheckin(this, includeApps = true)
+        delta.forceKeyframe = true
+        val frame = delta.frameFor(full) ?: return false
+        frame.put("type", "telemetry")
+        if (!ws.send(frame)) {
+            delta.forceKeyframe = true
+            return false
+        }
+        delta.remember(full)
+        return true
+    }
+
     /** Self-heal a wedged process — see [lastProgressAtMs]. */
     private fun startWatchdog() {
         watchdogJob?.cancel()
@@ -564,7 +629,11 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
                     api.fetchPendingCommands(serial)?.let { runHttpCommands(it) }
                 }
             }
-            "checkin_now" -> lifecycleScope.launch(Dispatchers.IO) { doCheckin() }
+            // send_apps (server, 2 Dec 2026): an install or removal just finished and the
+            // server wants the app list itself, now, whether or not it changed.
+            "checkin_now" -> lifecycleScope.launch(Dispatchers.IO) {
+                if (msg.optBoolean("send_apps", false)) sendAppList() else doCheckin()
+            }
             "cancel_command" -> executor.cancel(msg.optString("id"))
             // The server sends this on an operator's wake (remote control), and on its own
             // when kiosk is switched on — a device that wakes to a black locked screen is
@@ -693,6 +762,7 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
 
     override fun onDestroy() {
         wantConnected = false
+        runCatching { unregisterReceiver(appsReceiver) }
         AgentStatus.wsConnected = false
         reconnectJob?.cancel()
         watchdogJob?.cancel()
@@ -738,6 +808,8 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         /** Watchdog poll cadence. */
         private const val WATCHDOG_CHECK_MS = 30_000L
         private const val LOCK_GUARD_MS = 30_000L
+        /** How long the app set must stay still before the list goes (see appsReceiver). */
+        private const val APPS_SETTLE_MS = 3_000L
         /** No checkin-loop tick and no inbound WS message in this long = treat as wedged. */
         private const val WATCHDOG_TIMEOUT_MS = 3 * 60_000L
 
