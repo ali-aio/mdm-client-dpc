@@ -13,6 +13,9 @@ interface Acker {
     /** Send a binary WS frame (screen-capture H.264/JPEG payloads). */
     fun sendBinary(bytes: okio.ByteString): Boolean
 
+    /** Bytes the socket has taken but not yet written to the network (OkHttp keeps up to 16 MiB). */
+    fun sendQueueBytes(): Long = 0
+
     /** Report command status. Uses WS command_ack when connected, else HTTP /commands/{id}/ack. */
     fun ackCommand(
         commandId: String,

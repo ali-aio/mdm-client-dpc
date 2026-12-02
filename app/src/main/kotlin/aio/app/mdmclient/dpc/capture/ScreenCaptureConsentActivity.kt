@@ -37,6 +37,8 @@ class ScreenCaptureConsentActivity : Activity() {
                 putExtra(ScreenCaptureService.EXTRA_FPS, intent.getIntExtra(ScreenCaptureService.EXTRA_FPS, 15))
                 putExtra(ScreenCaptureService.EXTRA_BITRATE, intent.getIntExtra(ScreenCaptureService.EXTRA_BITRATE, 4_000_000))
                 putExtra(ScreenCaptureService.EXTRA_STILL_CMD, intent.getStringExtra(ScreenCaptureService.EXTRA_STILL_CMD))
+                putExtra(ScreenCaptureService.EXTRA_START_BITRATE, intent.getIntExtra(ScreenCaptureService.EXTRA_START_BITRATE, 0))
+                putExtra(ScreenCaptureService.EXTRA_KEY_INTERVAL, intent.getIntExtra(ScreenCaptureService.EXTRA_KEY_INTERVAL, 1))
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
         } else {
@@ -54,8 +56,13 @@ class ScreenCaptureConsentActivity : Activity() {
         private const val REQ = 7001
 
         /** Params forwarded from the server's start_capture frame. */
-        fun launch(ctx: Context, codec: String, quality: Int, scale: Float, fps: Int, bitrate: Int) {
-            ctx.startActivity(baseIntent(codec, quality, scale, fps, bitrate, ctx))
+        /** [startBitrate] (0 = [bitrate]) and [keyInterval] come from servers since 2 Dec 2026. */
+        fun launch(ctx: Context, codec: String, quality: Int, scale: Float, fps: Int, bitrate: Int, startBitrate: Int = 0, keyInterval: Int = 1) {
+            ctx.startActivity(
+                baseIntent(codec, quality, scale, fps, bitrate, ctx)
+                    .putExtra(ScreenCaptureService.EXTRA_START_BITRATE, startBitrate)
+                    .putExtra(ScreenCaptureService.EXTRA_KEY_INTERVAL, keyInterval),
+            )
         }
 
         /** One frame for a "screenshot" command, acked as a base64 PNG under [cmdId]. */

@@ -644,6 +644,10 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
             "adb_tunnel_open" -> adbTunnel.open(serial, msg)
             "adb_tunnel_close" -> adbTunnel.closeSession(msg.optString("session"))
             "stop_capture" -> ScreenCaptureService.stop(this)
+            // The remote session (server 2 Dec 2026): a key frame now (the page joined, or a
+            // frame was lost on the way), and the bitrate the link can carry.
+            "request_keyframe" -> ScreenCaptureService.current?.requestKeyFrame()
+            "capture_params" -> ScreenCaptureService.current?.setBitrate(msg.optInt("bitrate", 0))
             "input_event" -> AgentBus.input?.handle(msg)
                 ?: Log.w(TAG, "input_event ignored — accessibility service not enabled")
             "logcat_request" -> lifecycleScope.launch(Dispatchers.IO) { logcat.oneShot(msg) }
@@ -695,6 +699,8 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
 
     override fun sendBinary(bytes: ByteString): Boolean = ws.sendBinary(bytes)
 
+    override fun sendQueueBytes(): Long = ws.queueSize()
+
     private fun startCapture(msg: JSONObject) {
         // A capture of a sleeping device is a black rectangle, and the operator cannot tell
         // that from a broken stream. Wake first — the system-app client does the same at
@@ -707,6 +713,8 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
             scale = msg.optDouble("scale", 0.75).toFloat(),
             fps = msg.optInt("max_fps", 15),
             bitrate = msg.optInt("bitrate", 4_000_000),
+            startBitrate = msg.optInt("start_bitrate", 0),
+            keyInterval = msg.optInt("key_interval", 1),
         )
     }
 

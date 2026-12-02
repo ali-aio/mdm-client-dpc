@@ -107,6 +107,9 @@ class WsClient(
 
     fun sendBinary(bytes: ByteString): Boolean = webSocket?.send(bytes) ?: false
 
+    /** What OkHttp holds for this socket, not yet on the wire: the screen stream's backlog. */
+    fun queueSize(): Long = webSocket?.queueSize() ?: 0L
+
     fun close() {
         isOpen = false
         webSocket?.close(1000, "client closing")

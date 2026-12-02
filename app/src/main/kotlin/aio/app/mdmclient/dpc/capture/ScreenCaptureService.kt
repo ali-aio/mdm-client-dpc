@@ -17,6 +17,7 @@ import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
@@ -31,6 +32,7 @@ import aio.app.mdmclient.dpc.AgentBus
 import aio.app.mdmclient.dpc.Notices
 import aio.app.mdmclient.dpc.R
 import okio.ByteString.Companion.toByteString
+import org.json.JSONObject
 
 /**
  * Foreground (mediaProjection) service that mirrors the screen into an H.264 encoder and streams
@@ -58,6 +60,8 @@ class ScreenCaptureService : Service() {
     private var sessionDpi = 0
     private var sessionFps = 15
     private var sessionBitrate = 2_000_000
+    private var sessionMaxBitrate = 2_000_000
+    private var sessionKeyInterval = 1
     private var sessionQuality = 70
     // The video format of this session: H.264, or VP8 for browsers that have no H.264
     // decoder (Zen, Edge on Linux; prototype 0.17.1, 25 Nov 2026).
@@ -68,6 +72,14 @@ class ScreenCaptureService : Service() {
     private var statDelaySumUs = 0L
     private var statDelayMaxUs = 0L
     private var statStartMs = 0L
+    private var statDropped = 0
+    // Send-side backlog control (0.19.6): OkHttp takes every frame and queues up to 16 MiB, so on
+    // a link slower than the stream the picture drifted seconds behind. Now a frame that would
+    // queue more than about half a second is dropped, deltas stay dropped until the next key
+    // frame (they'd only decode into garbage without the one before), and that key frame is
+    // asked of the encoder at once.
+    @Volatile private var needKey = false
+    @Volatile private var lastKeyAskMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -91,13 +103,17 @@ class ScreenCaptureService : Service() {
         val codecName = intent.getStringExtra(EXTRA_CODEC) ?: "h264"
         val quality = intent.getIntExtra(EXTRA_QUALITY, 70).coerceIn(10, 100)
         val stillCmd = intent.getStringExtra(EXTRA_STILL_CMD)
+        // Servers since 2 Dec 2026 start the stream lower and steer it (capture_params), and
+        // ask for key frames when they need one, so the regular interval can be longer.
+        val startBitrate = intent.getIntExtra(EXTRA_START_BITRATE, 0)
+        val keyInterval = intent.getIntExtra(EXTRA_KEY_INTERVAL, 1).coerceIn(1, 10)
 
         try {
             if (!stillCmd.isNullOrBlank()) {
                 captureStill(resultCode, data, scale, stillCmd)
                 return START_NOT_STICKY
             }
-            startCapture(resultCode, data, fps, bitrate, scale, codecName, quality)
+            startCapture(resultCode, data, fps, bitrate, scale, codecName, quality, startBitrate, keyInterval)
         } catch (e: Exception) {
             Log.e(TAG, "capture start failed: ${e.message}", e)
             stopSelf()
@@ -105,7 +121,10 @@ class ScreenCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startCapture(resultCode: Int, data: Intent, fps: Int, bitrate: Int, scale: Float, codecName: String, quality: Int) {
+    private fun startCapture(
+        resultCode: Int, data: Intent, fps: Int, bitrate: Int, scale: Float, codecName: String, quality: Int,
+        startBitrate: Int = 0, keyInterval: Int = 1,
+    ) {
         // One session at a time. The browser reconnects (codec fallback, a dropped socket) while
         // the old session is still up; left running, its projection's onStop later tore down
         // the new one through the shared fields — "Invalid media projection", a frozen frame,
@@ -130,7 +149,12 @@ class ScreenCaptureService : Service() {
         if (w < 2) w = 2; if (h < 2) h = 2
 
         running = true
-        sessionDpi = dpi; sessionFps = fps; sessionBitrate = bitrate; sessionQuality = quality
+        current = this
+        needKey = false
+        sessionDpi = dpi; sessionFps = fps; sessionQuality = quality
+        sessionMaxBitrate = bitrate
+        sessionBitrate = if (startBitrate in MIN_BITRATE..bitrate) startBitrate else bitrate
+        sessionKeyInterval = keyInterval
         sessionMime = if (codecName == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8 else MediaFormat.MIMETYPE_VIDEO_AVC
         if (codecName == "jpeg") {
             startJpeg(proj, w, h, dpi, fps, quality)
@@ -138,7 +162,7 @@ class ScreenCaptureService : Service() {
             return
         }
         try {
-            startH264(proj, w, h, dpi, fps, bitrate)
+            startH264(proj, w, h, dpi, fps, sessionBitrate)
         } catch (e: Exception) {
             // The operator would otherwise sit on "Waking the device screen" for good: the
             // session is up but no frame ever comes. Stills are slower but always work, and
@@ -275,7 +299,11 @@ class ScreenCaptureService : Service() {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, sessionKeyInterval)
+            // A still screen gives the encoder no input, and a requested key frame only comes
+            // with the next input frame: repeat the last one after 100 ms so it always comes.
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+            setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
             // The virtual display hands over every screen refresh (40-50 a second on a busy
             // KDS); without a cap a software encoder falls behind and the picture lags by a
             // second or more. KEY_FRAME_RATE is only a hint.
@@ -353,6 +381,8 @@ class ScreenCaptureService : Service() {
                 if (!running) return@setOnImageAvailableListener
                 val now = System.currentTimeMillis()
                 if (now - lastFrameMs < minIntervalMs) return@setOnImageAvailableListener
+                // Stills stand alone: on a slow link skip one rather than queue it behind others.
+                if ((AgentBus.acker?.sendQueueBytes() ?: 0L) > JPEG_QUEUE_LIMIT) { statDropped++; return@setOnImageAvailableListener }
                 lastFrameMs = now
                 imageToJpeg(img, w, h, quality)?.let { AgentBus.acker?.sendBinary(it.toByteString()) }
             } finally {
@@ -407,12 +437,14 @@ class ScreenCaptureService : Service() {
                     } else {
                         noteEncoded(info.presentationTimeUs, bytes.size)
                         val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                        val cfg = if (isKey) (configBytes ?: ByteArray(0)) else ByteArray(0)
-                        val frame = ByteArray(1 + cfg.size + bytes.size)
-                        frame[0] = if (isKey) 1 else 0
-                        System.arraycopy(cfg, 0, frame, 1, cfg.size)
-                        System.arraycopy(bytes, 0, frame, 1 + cfg.size, bytes.size)
-                        AgentBus.acker?.sendBinary(frame.toByteString())
+                        if (mayQueue(isKey)) {
+                            val cfg = if (isKey) (configBytes ?: ByteArray(0)) else ByteArray(0)
+                            val frame = ByteArray(1 + cfg.size + bytes.size)
+                            frame[0] = if (isKey) 1 else 0
+                            System.arraycopy(cfg, 0, frame, 1, cfg.size)
+                            System.arraycopy(bytes, 0, frame, 1 + cfg.size, bytes.size)
+                            AgentBus.acker?.sendBinary(frame.toByteString())
+                        }
                     }
                 }
                 enc.releaseOutputBuffer(index, false)
@@ -421,10 +453,51 @@ class ScreenCaptureService : Service() {
     }
 
     /**
-     * Encode stats for the VP8 trial: frames per second out of the encoder, how long a frame
-     * took from the screen to the encoder's output (the frame's own timestamp, which the
-     * virtual display sets from the monotonic clock), and the bytes. Logged every 5 s; read
-     * back with the device's log capture.
+     * Whether an encoded frame may go to the socket now (see [needKey]). Key frames get twice the
+     * room of deltas: they are the way out of a drop.
+     */
+    private fun mayQueue(isKey: Boolean): Boolean {
+        val queued = AgentBus.acker?.sendQueueBytes() ?: 0L
+        val limit = maxOf(MIN_QUEUE_LIMIT, sessionBitrate / 8L / 2)
+        if (!isKey && needKey) { statDropped++; requestKeyFrame(throttle = true); return false }
+        if (queued > (if (isKey) 2 * limit else limit)) {
+            statDropped++
+            needKey = true
+            requestKeyFrame(throttle = true)
+            return false
+        }
+        if (isKey) needKey = false
+        return true
+    }
+
+    /** A key frame from the encoder now: the page joined, or a frame was lost on the way. */
+    fun requestKeyFrame(throttle: Boolean = false) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (throttle && now - lastKeyAskMs < KEY_ASK_GAP_MS) return
+        lastKeyAskMs = now
+        val enc = codec ?: return
+        runCatching { enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+            .onFailure { Log.w(TAG, "key frame request failed: ${it.message}") }
+    }
+
+    /** The bitrate the server's controller settled on (capture_params), within this session's cap. */
+    fun setBitrate(bps: Int) {
+        if (bps <= 0) return
+        val b = bps.coerceIn(MIN_BITRATE, sessionMaxBitrate)
+        if (b == sessionBitrate) return
+        sessionBitrate = b
+        val enc = codec ?: return
+        runCatching { enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, b) }) }
+            .onSuccess { Log.i(TAG, "bitrate now $b") }
+            .onFailure { Log.w(TAG, "bitrate change failed: ${it.message}") }
+    }
+
+    /**
+     * Encode stats, every 2 s while streaming: frames per second out of the encoder, how long a
+     * frame took from the screen to the encoder's output (the frame's own timestamp, which the
+     * virtual display sets from the monotonic clock), the bytes, and the socket's backlog. Logged,
+     * and sent to the server as remote_stats, which steers the bitrate by it and shows it on the
+     * remote page (server 2 Dec 2026; older servers drop it).
      */
     private fun noteEncoded(ptsUs: Long, size: Int) {
         val nowMs = android.os.SystemClock.uptimeMillis()
@@ -436,14 +509,28 @@ class ScreenCaptureService : Service() {
         }
         statFrames++; statBytes += size
         val span = nowMs - statStartMs
-        if (span >= 5000) {
+        if (span >= 2000) {
             val fps = statFrames * 1000.0 / span
             val avgMs = if (statFrames > 0) statDelaySumUs / 1000.0 / statFrames else 0.0
+            val kBps = statBytes / 1024.0 * 1000 / span
+            val queued = AgentBus.acker?.sendQueueBytes() ?: 0L
+            val queueMs = if (sessionBitrate > 0) (queued * 8 * 1000 / sessionBitrate).toInt() else 0
             Log.i(TAG, String.format(java.util.Locale.US,
-                "encode stats %s %s %dx%d: %.1f fps, delay avg %.1f ms max %.1f ms, %.0f kB/s",
-                sessionMime, encoderName, vdW, vdH, fps, avgMs, statDelayMaxUs / 1000.0,
-                statBytes / 1024.0 * 1000 / span))
-            statFrames = 0; statBytes = 0; statDelaySumUs = 0; statDelayMaxUs = 0; statStartMs = nowMs
+                "encode stats %s %s %dx%d: %.1f fps, delay avg %.1f ms max %.1f ms, %.0f kB/s, bitrate %d, queued %d B (%d ms), dropped %d",
+                sessionMime, encoderName, vdW, vdH, fps, avgMs, statDelayMaxUs / 1000.0, kBps, sessionBitrate, queued, queueMs, statDropped))
+            AgentBus.acker?.sendWs(JSONObject().apply {
+                put("type", "remote_stats")
+                put("fps", Math.round(fps * 10) / 10.0)
+                put("kbps", Math.round(kBps))
+                put("bitrate", sessionBitrate)
+                put("enc_ms", Math.round(avgMs * 10) / 10.0)
+                put("queue_ms", queueMs)
+                put("queue_kb", queued / 1024)
+                put("dropped", statDropped)
+                put("width", vdW)
+                put("height", vdH)
+            })
+            statFrames = 0; statBytes = 0; statDelaySumUs = 0; statDelayMaxUs = 0; statStartMs = nowMs; statDropped = 0
         }
     }
 
@@ -451,6 +538,7 @@ class ScreenCaptureService : Service() {
         val proj = projection
         projection = null           // before stop(): its onStop sees it is no longer current
         running = false
+        if (current === this) current = null
         runCatching { drainThread?.join(500) }
         drainThread = null
         runCatching { codec?.stop() }
@@ -567,6 +655,16 @@ class ScreenCaptureService : Service() {
         const val EXTRA_QUALITY = "quality"
         const val EXTRA_SCALE = "scale"
         private const val JPEG_FALLBACK_MAX = 1280   // long side of the stills when H.264 fails
+        private const val MIN_BITRATE = 250_000
+        private const val MIN_QUEUE_LIMIT = 64L * 1024     // socket backlog that drops a delta
+        private const val JPEG_QUEUE_LIMIT = 192L * 1024   // ... and a still
+        private const val KEY_ASK_GAP_MS = 500L
+        /** Params from servers since 2 Dec 2026 (start_capture start_bitrate / key_interval). */
+        const val EXTRA_START_BITRATE = "start_bitrate"
+        const val EXTRA_KEY_INTERVAL = "key_interval"
+
+        /** The streaming session, for the server's request_keyframe and capture_params. */
+        @Volatile var current: ScreenCaptureService? = null
         private const val PREFS = "capture"
         // Encoders that died mid-stream on this build. Kept on disk so the next session — even
         // after the agent restarts — goes straight to one that works; a new build (an OTA may
