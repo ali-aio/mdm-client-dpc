@@ -1,0 +1,210 @@
+package aio.app.mdmclient.dpc.device
+
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The role app (the app this device is there to run: Kiosk, Menu boards, POS…), reported as
+ * extra.host_app in the firmware client's shape (HostApp.java): the variant in use at the top
+ * level (package, version_name, version_code, running), every installed variant under
+ * "variants". The server names the app in the config as host_app_pattern ("aio.app.kiosk,
+ * aio.app.kiosk.*": a trailing * is a prefix). It feeds the server's "Role app not running"
+ * alert (role_app_down, 0.19.5).
+ *
+ * How "running" is read, and why: the firmware client is the system uid and lists every
+ * process (getRunningAppProcesses). This agent is an ordinary app: since Android 5.1 that call
+ * returns only its own processes, and a Device Owner gets no way round it (no DPM call lists
+ * another app's processes, and REAL_GET_TASKS / DUMP are signature permissions). What it can
+ * read without any new permission is the usage event stream, through the GET_USAGE_STATS
+ * appop that tools/enroll-adb.sh already grants for the DropBox crash reports
+ * (PACKAGE_USAGE_STATS is declared already). So "running" here is: an activity of the app is
+ * resumed, or it was the one in front when the screen went off, or it holds a foreground
+ * service. For a role app, which is meant to be in front all service long, that is the
+ * question that matters.
+ *
+ * When the appop is not granted (a device enrolled by QR or a vendor kit without adb), or the
+ * stream says nothing about the app in its window, running is left out: the server then never
+ * takes the app for stopped. Variants are sent only with the appop, so the dashboard keeps its
+ * derived card rather than drawing every variant as "Stopped".
+ */
+object RoleApp {
+    private const val TAG = "RoleApp"
+    private const val PREFS = "mdm_role_app"
+    private const val KEY_PATTERN = "pattern"
+    private const val REFRESH_MS = 60_000L
+    private const val HISTORY_MS = 3L * 24 * 60 * 60 * 1000 // first read: three days back
+    private const val MAX_VARIANTS = 8
+    private const val SCREEN_OFF_SLACK_MS = 3_000L
+
+    // UsageEvents.Event types by value: several are API 29 and minSdk is 28.
+    private const val ACTIVITY_RESUMED = 1 // MOVE_TO_FOREGROUND before API 29
+    private const val ACTIVITY_PAUSED = 2  // MOVE_TO_BACKGROUND before API 29
+    private const val SCREEN_INTERACTIVE = 15
+    private const val SCREEN_NON_INTERACTIVE = 16
+    private const val FOREGROUND_SERVICE_START = 19
+    private const val FOREGROUND_SERVICE_STOP = 20
+    private const val ACTIVITY_STOPPED = 23
+    private const val DEVICE_SHUTDOWN = 26
+    private const val DEVICE_STARTUP = 27
+
+    private class PkgState {
+        val resumed = HashSet<String>() // activity classes resumed now
+        var fgServices = 0
+        var leftFrontAt = 0L
+        var frontAtScreenOff = false
+        var lastEventAt = 0L
+    }
+
+    // Guarded by this object's monitor.
+    private val states = HashMap<String, PkgState>()
+    private var screenOff = false
+    private var readUntil = 0L // wall clock the event stream has been read to
+    private var cached: JSONObject? = null
+    private var cachedPattern = ""
+    private var cachedAt = 0L
+
+    /** Stores the server's host_app_pattern ("" = the role names no app: stop reporting). */
+    fun savePattern(ctx: Context, pattern: String) {
+        val p = pattern.trim()
+        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (p == sp.getString(KEY_PATTERN, "")) return
+        sp.edit().putString(KEY_PATTERN, p).apply()
+        synchronized(this) { cachedAt = 0 }
+        Log.i(TAG, "role app pattern: \"$p\"")
+    }
+
+    /** The host_app report, or null when no app is named or none of it is installed. */
+    @Synchronized
+    fun report(ctx: Context): JSONObject? {
+        val pattern = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PATTERN, "")!!
+        if (pattern.isEmpty()) return null
+        val now = SystemClock.elapsedRealtime()
+        if (pattern == cachedPattern && cachedAt != 0L && now - cachedAt < REFRESH_MS) return cached
+        val snap = runCatching { collect(ctx, pattern) }
+            .onFailure { Log.w(TAG, "role app report failed: ${it.message}") }
+            .getOrElse { if (pattern == cachedPattern) cached else null }
+        cached = snap
+        cachedPattern = pattern
+        cachedAt = now
+        return snap
+    }
+
+    internal fun matches(pattern: String, pkg: String): Boolean = pattern.split(',').any {
+        val p = it.trim()
+        p.isNotEmpty() && if (p.endsWith("*")) pkg.startsWith(p.dropLast(1)) else pkg == p
+    }
+
+    private fun collect(ctx: Context, pattern: String): JSONObject? {
+        val pkgs = ctx.packageManager.getInstalledPackages(0)
+            .filter { matches(pattern, it.packageName) }
+            .take(MAX_VARIANTS)
+        if (pkgs.isEmpty()) return null
+        val usage = usageAccess(ctx)
+        if (usage) readEvents(ctx)
+
+        val variants = JSONArray()
+        var active: JSONObject? = null
+        var activeRank = Long.MIN_VALUE
+        for (pi in pkgs) {
+            val v = JSONObject()
+            v.put("package", pi.packageName)
+            v.put("version_name", pi.versionName ?: "")
+            v.put("version_code", pi.longVersionCode) // API 28, the minSdk
+            val st = if (usage) states[pi.packageName] else null
+            var running = false
+            var fg = false
+            if (st != null) {
+                fg = st.resumed.isNotEmpty() && !screenOff
+                running = st.resumed.isNotEmpty() || st.fgServices > 0 || (screenOff && st.frontAtScreenOff)
+                v.put("running", running)
+                v.put("foreground", fg)
+            }
+            variants.put(v)
+            // The variant in use: the one in front, then a running one, then the one used last.
+            val rank = (if (fg) 2L shl 60 else 0L) + (if (running) 1L shl 60 else 0L) + (st?.lastEventAt ?: 0L)
+            if (rank > activeRank) {
+                activeRank = rank
+                active = v
+            }
+        }
+        val a = active ?: return null
+        return JSONObject().apply {
+            put("pattern", pattern)
+            put("package", a.getString("package"))
+            put("version_name", a.optString("version_name"))
+            put("version_code", a.optLong("version_code"))
+            if (a.has("running")) put("running", a.getBoolean("running"))
+            // Variants only when the one in use has a known state: without it the dashboard's
+            // card would draw it as stopped.
+            if (a.has("running")) put("variants", variants)
+        }
+    }
+
+    /** Folds the usage events since the last read into [states]. */
+    private fun readEvents(ctx: Context) {
+        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
+        val end = System.currentTimeMillis()
+        val start = if (readUntil == 0L || readUntil > end) end - HISTORY_MS else readUntil
+        val events = usm.queryEvents(start, end) ?: return
+        val e = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(e)
+            when (e.eventType) {
+                SCREEN_NON_INTERACTIVE -> {
+                    screenOff = true
+                    for (st in states.values) {
+                        st.frontAtScreenOff = st.resumed.isNotEmpty() ||
+                            (st.leftFrontAt > 0 && e.timeStamp - st.leftFrontAt <= SCREEN_OFF_SLACK_MS)
+                    }
+                }
+                SCREEN_INTERACTIVE -> {
+                    screenOff = false
+                    for (st in states.values) st.frontAtScreenOff = false
+                }
+                DEVICE_SHUTDOWN, DEVICE_STARTUP -> {
+                    // Nothing survives a reboot; the app counts again once it starts.
+                    for (st in states.values) {
+                        st.resumed.clear(); st.fgServices = 0; st.frontAtScreenOff = false
+                    }
+                    screenOff = false
+                }
+                ACTIVITY_RESUMED, ACTIVITY_PAUSED, ACTIVITY_STOPPED, FOREGROUND_SERVICE_START, FOREGROUND_SERVICE_STOP -> {
+                    val pkg = e.packageName ?: continue
+                    val st = states.getOrPut(pkg) { PkgState() }
+                    st.lastEventAt = e.timeStamp
+                    val cls = e.className ?: ""
+                    when (e.eventType) {
+                        ACTIVITY_RESUMED -> st.resumed.add(cls)
+                        ACTIVITY_PAUSED, ACTIVITY_STOPPED -> if (st.resumed.remove(cls) && st.resumed.isEmpty()) st.leftFrontAt = e.timeStamp
+                        FOREGROUND_SERVICE_START -> st.fgServices++
+                        FOREGROUND_SERVICE_STOP -> st.fgServices = (st.fgServices - 1).coerceAtLeast(0)
+                    }
+                }
+            }
+        }
+        readUntil = end
+    }
+
+    /** Whether this agent holds the GET_USAGE_STATS appop (granted by adb at enrollment). */
+    private fun usageAccess(ctx: Context): Boolean = runCatching {
+        val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName)
+        }
+        // MODE_DEFAULT defers to the permission (a `pm grant` rather than `appops set`).
+        mode == AppOpsManager.MODE_ALLOWED || (mode == AppOpsManager.MODE_DEFAULT &&
+            ctx.checkSelfPermission(android.Manifest.permission.PACKAGE_USAGE_STATS) == PackageManager.PERMISSION_GRANTED)
+    }.getOrDefault(false)
+}

@@ -167,6 +167,9 @@ object Telemetry {
             // shows it with CPU thresholds, not the battery's.
             liveSensor(ctx, "cpu_temp", cpuTempC(ctx))?.let { put("cpu_temp_c", it) }
             put("leanback", ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK))
+            // The role app and whether it runs (0.19.5): the server's "Role app not running"
+            // alert. Same key and shape as the firmware client; see RoleApp for what it can see.
+            runCatching { aio.app.mdmclient.dpc.device.RoleApp.report(ctx) }.getOrNull()?.let { put("host_app", it) }
             attachNetwork(ctx, this)
             CrashEvents.recent(ctx)?.let { put("crash_events", it) }
             attachLocation(ctx, this)

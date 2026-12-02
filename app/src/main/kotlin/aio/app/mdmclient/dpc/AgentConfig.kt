@@ -235,6 +235,10 @@ class AgentConfig private constructor(private val ctx: Context) {
             updatePolicyJson = cfg.optJSONObject("update_policy")?.toString().orEmpty()
         }
         if (cfg.has("location_enabled")) locationEnabled = cfg.optBoolean("location_enabled", false)
+        // The role's app, for the host_app report (0.19.5; server sends it on the HTTP check-in).
+        if (cfg.has("host_app_pattern")) {
+            aio.app.mdmclient.dpc.device.RoleApp.savePattern(ctx, cfg.optString("host_app_pattern", ""))
+        }
         if (cfg.has("network")) networkConfigJson = cfg.optJSONObject("network")?.toString().orEmpty()
         if (cfg.has("app_restrictions")) {
             appRestrictionsJson = cfg.optJSONArray("app_restrictions")?.toString().orEmpty()
