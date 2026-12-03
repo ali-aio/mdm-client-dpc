@@ -236,11 +236,15 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
     // ---- Move to another server: proven, or back (0.15.2) ----
 
     /** The new server accepted a call: the move is proven and there is no going back. */
-    private fun confirmMove() {
+    private fun confirmMove(socketOpened: Boolean = false) {
         val at = config.moveAtMs
         // A call to the OLD server still in flight at the switch must not count: only from
-        // 15 s on, when the old connection is gone, does an accepted call prove the new one.
-        if (at == 0L || System.currentTimeMillis() - at < 15_000L) return
+        // 15 s on, when the old connection is gone, does an accepted HTTP call prove the new
+        // one. A socket that opened is different: the service restarted on the new address and
+        // key before dialling, so it can only be the new server (0.19.7, 3 Dec 2026: with the
+        // first check-in and the socket both inside the 15 s and the next check-in 15 min
+        // away, every move went back after 10 min).
+        if (at == 0L || (!socketOpened && System.currentTimeMillis() - at < 15_000L)) return
         Log.i(TAG, "Move to ${config.serverUrl} confirmed")
         config.clearPendingMove()
     }
@@ -564,7 +568,7 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
     // ---- WsClient.Listener ----
 
     override fun onOpen() {
-        confirmMove() // the server took this key: a move to it is proven
+        confirmMove(socketOpened = true) // the server took this key: a move to it is proven
         AgentStatus.wsConnected = true
         Notices.refreshStatus(this@MdmService)
         reconnectAttempt = 0
