@@ -96,6 +96,10 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         adbTunnel = AdbTunnel(config)
         deviceOwner.ensureIdentityAccess() // grant READ_PHONE_STATE before resolving the serial
         deviceOwner.ensureNotificationAccess()
+        // A customer display plugged in or out reaches the dashboard in seconds (0.19.10).
+        aio.app.mdmclient.dpc.device.CustomerDisplay.watch(this) {
+            lifecycleScope.launch(Dispatchers.IO) { runCatching { pushTelemetry() } }
+        }
         // Location like the firmware client (0.9.1): the permission and location on, so the
         // Wi-Fi scan it sends can be turned into a position by the server. A GPS fix is
         // still only reported while the fleet's location_enabled policy is on (or lost).
@@ -774,6 +778,7 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
 
     override fun onDestroy() {
         wantConnected = false
+        aio.app.mdmclient.dpc.device.CustomerDisplay.unwatch(this)
         runCatching { unregisterReceiver(appsReceiver) }
         AgentStatus.wsConnected = false
         reconnectJob?.cancel()

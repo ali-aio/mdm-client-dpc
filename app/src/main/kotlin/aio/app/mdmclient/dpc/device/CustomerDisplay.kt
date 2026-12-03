@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.hardware.display.DisplayManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
 import android.os.SystemClock
 import android.util.Log
@@ -87,6 +89,42 @@ object CustomerDisplay {
         extra.put("customer_display", out)
     }
 
+    @Volatile private var watching: DisplayManager.DisplayListener? = null
+
+    /**
+     * Report a plug-in or unplug at once instead of at the next 5-minute read: Android says
+     * the moment a display comes or goes, so ask Sunmi's app again (a beat later, it needs
+     * a moment to notice too) and hand the answer to [push], which sends a telemetry frame.
+     * A second read 10 s on catches Sunmi's app being slower than Android.
+     */
+    fun watch(ctx: Context, push: () -> Unit) {
+        val app = ctx.applicationContext
+        if (watching != null) return
+        if (runCatching { app.packageManager.getPackageInfo(PKG, 0) }.getOrNull() == null) return
+        val main = Handler(Looper.getMainLooper())
+        val again = Runnable { busy.set(false); refresh(app, push) }
+        val l = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = changed()
+            override fun onDisplayRemoved(displayId: Int) = changed()
+            override fun onDisplayChanged(displayId: Int) {}
+            private fun changed() {
+                main.removeCallbacks(again)
+                main.postDelayed({ busy.set(false); refresh(app, push) }, 1_500L)
+                main.postDelayed(again, 10_000L)
+            }
+        }
+        runCatching {
+            (app.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).registerDisplayListener(l, main)
+            watching = l
+        }
+    }
+
+    fun unwatch(ctx: Context) {
+        val l = watching ?: return
+        runCatching { (ctx.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(l) }
+        watching = null
+    }
+
     /** The last display seen connected, kept so "not connected" can name what was there. */
     private fun remember(ctx: Context, d: JSONObject) {
         runCatching {
@@ -132,7 +170,7 @@ object CustomerDisplay {
         return out
     }
 
-    private fun refresh(ctx: Context) {
+    private fun refresh(ctx: Context, done: (() -> Unit)? = null) {
         if (!busy.compareAndSet(false, true)) return
         lastAt = SystemClock.elapsedRealtime()
         val conn = object : ServiceConnection {
@@ -147,6 +185,7 @@ object CustomerDisplay {
                     } finally {
                         runCatching { ctx.unbindService(this) }
                         busy.set(false)
+                        done?.let { runCatching(it) }
                     }
                 }.start()
             }
