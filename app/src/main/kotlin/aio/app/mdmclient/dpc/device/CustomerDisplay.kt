@@ -35,6 +35,8 @@ object CustomerDisplay {
     private const val TX_GET_DISPLAY_INFO = IBinder.FIRST_CALL_TRANSACTION // 1
     private const val REFRESH_MS = 5 * 60_000L
     private const val MAX_RAW = 4000
+    private const val ANDROID_PREFIX = "Sunmi-USBDisplay-"
+    private const val PREFS = "customer_display"
 
     @Volatile private var lastRaw: String? = null
     @Volatile private var lastError: String? = null
@@ -51,20 +53,57 @@ object CustomerDisplay {
         val out = JSONObject()
         out.put("source", "sunmi_usbscreen")
         out.put("app_version", app.versionName ?: JSONObject.NULL)
+        val android = runCatching { androidDisplays(ctx) }.getOrNull() ?: JSONArray()
+        out.put("android_displays", android)
         val raw = lastRaw
+        // Sunmi's answer: a JSON list, or "" when nothing is plugged in.
+        var displays: JSONArray? = null
         if (raw != null) {
-            val list = runCatching { JSONArray(raw) }.getOrNull()
-            if (list != null) {
-                out.put("displays", slim(list))
-                out.put("connected", list.length() > 0)
-            }
-            out.put("raw", if (raw.length > MAX_RAW) raw.substring(0, MAX_RAW) else raw)
+            displays = if (raw.isBlank()) JSONArray() else runCatching { slim(JSONArray(raw)) }.getOrNull()
+            if (displays == null) out.put("raw", if (raw.length > MAX_RAW) raw.substring(0, MAX_RAW) else raw)
             out.put("read_ago_s", (now - lastAt) / 1000)
         }
+        // Backup: Android names the presentation display after the screen's serial.
+        if (displays == null || displays.length() == 0) {
+            val fromAndroid = JSONArray()
+            for (i in 0 until android.length()) {
+                val n = android.optJSONObject(i)?.optString("name").orEmpty()
+                if (n.startsWith(ANDROID_PREFIX)) {
+                    val a = android.getJSONObject(i)
+                    fromAndroid.put(JSONObject().put("sn", n.removePrefix(ANDROID_PREFIX))
+                        .put("width", a.optInt("w")).put("height", a.optInt("h")).put("from", "android"))
+                }
+            }
+            // Use it when it names a screen, or when Sunmi's app could not be asked at all.
+            if (fromAndroid.length() > 0 || (displays == null && lastError != null)) displays = fromAndroid
+        }
+        if (displays != null) {
+            out.put("displays", displays)
+            out.put("connected", displays.length() > 0)
+            if (displays.length() > 0) remember(ctx, displays.getJSONObject(0))
+        }
+        recall(ctx)?.let { out.put("last", it) }
         lastError?.let { out.put("error", it) }
-        runCatching { out.put("android_displays", androidDisplays(ctx)) }
         extra.put("customer_display", out)
     }
+
+    /** The last display seen connected, kept so "not connected" can name what was there. */
+    private fun remember(ctx: Context, d: JSONObject) {
+        runCatching {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val prev = prefs.getString("last", null)?.let { JSONObject(it) }
+            val sn = d.optString("sn")
+            if (sn.isEmpty()) return
+            val keep = if (prev != null && prev.optString("sn") == sn && d.optString("model").isEmpty()) prev else JSONObject(d.toString())
+            val since = if (prev?.optString("sn") == sn) prev.optLong("since", System.currentTimeMillis()) else System.currentTimeMillis()
+            keep.put("since", since).put("seen_at", System.currentTimeMillis())
+            prefs.edit().putString("last", keep.toString()).apply()
+        }
+    }
+
+    private fun recall(ctx: Context): JSONObject? = runCatching {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("last", null)?.let { JSONObject(it) }
+    }.getOrNull()
 
     /** The fields inventory needs, from each DeviceInfo the Sunmi app knows. */
     private fun slim(list: JSONArray): JSONArray {
