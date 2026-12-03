@@ -174,6 +174,7 @@ object Telemetry {
             CrashEvents.recent(ctx)?.let { put("crash_events", it) }
             attachLocation(ctx, this)
             attachSecurityPosture(ctx, this)
+            runCatching { aio.app.mdmclient.dpc.device.CustomerDisplay.attach(ctx, this) }
             val owner = DeviceOwner(ctx)
             runCatching { SecurityPosture.put(ctx, owner, this) }
             runCatching { WifiConfigurator(ctx, owner).report()?.let { put("wifi_networks", it) } }
