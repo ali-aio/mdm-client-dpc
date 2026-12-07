@@ -201,14 +201,28 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         lifecycleScope.launch(Dispatchers.IO) {
             var attempt = 0
             while (isActive && config.needsEnrollment) {
+                // Only the hardware serial enrolls a new device (0.19.12): without it, wait —
+                // the permission may still be on its way (ensureIdentityAccess) — and retry.
+                deviceOwner.ensureIdentityAccess()
+                val enrollAs = DeviceIdentity.enrollSerial(this@MdmService)
+                if (enrollAs == null) {
+                    Log.w(TAG, "Can't read this device's serial number yet — not enrolling")
+                    AgentStatus.checkinResult(false, "Can't read this device's serial number. Make sure AIO MDM is the device owner; it retries by itself.")
+                    Notices.refreshStatus(this@MdmService)
+                    attempt++
+                    delay((30_000L * attempt).coerceAtMost(300_000L))
+                    continue
+                }
                 val identity = JSONObject()
-                    .put("serial", serial)
+                    .put("serial", enrollAs)
                     .put("product", DeviceIdentity.product())
                     .put("model", Build.MODEL)
                     .put("os_version", Build.VERSION.RELEASE ?: "")
                 val resp = api.enroll(config.enrollToken, identity)
                 val key = resp?.optString("device_key").orEmpty()
                 if (key.isNotBlank()) {
+                    config.enrolledSerial = enrollAs
+                    serial = enrollAs
                     config.apiKey = key
                     config.enrollToken = ""
                     // Where the device landed, per the server (profile intent): class, site,

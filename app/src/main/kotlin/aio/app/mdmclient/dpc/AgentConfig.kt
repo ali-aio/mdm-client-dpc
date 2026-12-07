@@ -66,6 +66,11 @@ class AgentConfig private constructor(private val ctx: Context) {
             .remove(KEY_MOVED_FROM_TOKEN).remove(KEY_MOVE_AT).apply()
     }
 
+    /** The serial this device enrolled with: it keeps it for good (DeviceIdentity, 0.19.12). */
+    var enrolledSerial: String
+        get() = prefs.getString(KEY_ENROLLED_SERIAL, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_ENROLLED_SERIAL, value.trim()).apply()
+
     var lastEnrollToken: String
         get() = prefs.getString(KEY_LAST_ENROLL_TOKEN, "")!!
         set(value) = prefs.edit().putString(KEY_LAST_ENROLL_TOKEN, value.trim()).apply()
@@ -272,6 +277,7 @@ class AgentConfig private constructor(private val ctx: Context) {
         private const val KEY_API_KEY = "api_key"
         private const val KEY_ENROLL_TOKEN = "enroll_token"
         private const val KEY_ENROLL_SUMMARY = "enroll_summary"
+        private const val KEY_ENROLLED_SERIAL = "enrolled_serial"
         private const val KEY_LAST_ENROLL_TOKEN = "last_enroll_token"
         private const val KEY_MOVED_FROM_URL = "moved_from_url"
         private const val KEY_MOVED_FROM_KEY = "moved_from_key"
