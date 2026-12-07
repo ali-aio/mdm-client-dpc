@@ -125,6 +125,17 @@ class ApkInstaller(private val ctx: Context, config: AgentConfig) {
 
     fun uninstall(pkg: String): Result {
         val pi = ctx.packageManager.packageInstaller
+        // An app can carry an "uninstall blocked" mark from whoever managed the device before us
+        // (a vendor's own management, a previous device owner): Android then refuses with
+        // DELETE_FAILED_OWNER_BLOCKED (seen on a Sunmi L3, 7 Dec 2026). As the device owner now,
+        // lift it first: the MDM was told to remove this app.
+        runCatching {
+            val owner = aio.app.mdmclient.dpc.DeviceOwner(ctx)
+            if (owner.isDeviceOwner && owner.dpm.isUninstallBlocked(owner.admin, pkg)) {
+                owner.dpm.setUninstallBlocked(owner.admin, pkg, false)
+                android.util.Log.i("ApkInstaller", "lifted the uninstall block on $pkg before removing it")
+            }
+        }
         return try {
             // Reuse a session id namespace that won't collide with installs.
             awaitSessionResult(pkg.hashCode() and 0x7fffffff) { intentSender ->
