@@ -8,6 +8,8 @@ package aio.app.mdmclient.dpc
 object AgentStatus {
     @Volatile var wsConnected = false
     @Volatile var enrolling = false
+    /** While enrolling: when the next attempt is due (0 = none waiting), for "Trying again in 20 s". */
+    @Volatile var nextAttemptAtMs = 0L
 
     /** Time of the last check-in attempt and of the last one the server accepted (0 = none yet). */
     @Volatile var lastAttemptAtMs = 0L

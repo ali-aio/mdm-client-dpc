@@ -32,6 +32,8 @@ import aio.app.mdmclient.dpc.net.TelemetryDelta
 import aio.app.mdmclient.dpc.net.WsClient
 import okio.ByteString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -95,6 +97,7 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
         executor = CommandExecutor(this, deviceOwner, this, lifecycleScope)
         adbTunnel = AdbTunnel(config)
         deviceOwner.ensureIdentityAccess() // grant READ_PHONE_STATE before resolving the serial
+        watchNetwork()
         deviceOwner.ensureNotificationAccess()
         // A customer display plugged in or out reaches the dashboard in seconds (0.19.10).
         aio.app.mdmclient.dpc.device.CustomerDisplay.watch(this) {
@@ -194,6 +197,55 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
 
     @Volatile private var enrolling = false
 
+    // ---- The network, for enrollment (0.19.13) ----
+    // A box that tried to enroll before its Wi-Fi was up waited out the whole back-off (30 s,
+    // 60 s, 90 s…) and kept showing the DNS error meanwhile (9 Dec 2026, ADRB0AASI00006 took five
+    // minutes). Now a validated network ends the wait at once, and the screen says what is going on.
+    private val netReady = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var netValidated = false
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    private fun validated(caps: android.net.NetworkCapabilities?): Boolean =
+        caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+    private fun watchNetwork() {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        netValidated = runCatching { validated(cm.getNetworkCapabilities(cm.activeNetwork)) }.getOrDefault(false)
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                val was = netValidated
+                netValidated = validated(caps)
+                if (netValidated && !was) netReady.trySend(Unit)
+            }
+            override fun onLost(network: android.net.Network) { netValidated = false }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb); netCallback = cb }
+            .onFailure { Log.w(TAG, "network callback: ${it.message}") }
+    }
+
+    /** The network as it is now, for EnrollText: connected, validated, and the Wi-Fi name if readable. */
+    @Suppress("DEPRECATION")
+    private fun netNow(): aio.app.mdmclient.dpc.net.EnrollText.Net {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val connected = runCatching { cm?.activeNetwork != null }.getOrDefault(false)
+        val name = runCatching {
+            applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo?.ssid
+                ?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+        }.getOrNull()
+        return aio.app.mdmclient.dpc.net.EnrollText.Net(connected, netValidated, name)
+    }
+
+    /** Wait out the back-off, cut short when a validated network appears; shows the countdown. */
+    private suspend fun enrollBackoff(waitMs: Long) {
+        while (netReady.tryReceive().isSuccess) { /* drop a signal from before this wait */ }
+        AgentStatus.nextAttemptAtMs = System.currentTimeMillis() + waitMs
+        Notices.refreshStatus(this@MdmService)
+        val early = withTimeoutOrNull(waitMs) { netReady.receive() } != null
+        if (early) Log.i(TAG, "Network is ready — enrolling now instead of waiting")
+        AgentStatus.nextAttemptAtMs = 0L
+    }
+
     private fun enrollThenStart() {
         if (enrolling) return
         enrolling = true
@@ -210,9 +262,12 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
                     AgentStatus.checkinResult(false, "Can't read this device's serial number. Make sure AIO MDM is the device owner; it retries by itself.")
                     Notices.refreshStatus(this@MdmService)
                     attempt++
-                    delay((30_000L * attempt).coerceAtMost(300_000L))
+                    enrollBackoff((30_000L * attempt).coerceAtMost(300_000L))
                     continue
                 }
+                // A new attempt: the last one's error goes, so a fixed problem stops showing.
+                AgentStatus.lastError = ""
+                Notices.refreshStatus(this@MdmService)
                 val identity = JSONObject()
                     .put("serial", enrollAs)
                     .put("product", DeviceIdentity.product())
@@ -241,10 +296,12 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
                 }
                 // Server unreachable or token rejected: back off and retry (a revoked token
                 // keeps failing here, visible in the onboarding screen's status).
-                AgentStatus.checkinResult(false, api.lastError)
+                val host = runCatching { android.net.Uri.parse(config.serverUrl).host }.getOrNull() ?: config.serverUrl
+                val why = api.lastEnrollFailure?.let { aio.app.mdmclient.dpc.net.EnrollText.failure(it, host, netNow()) } ?: api.lastError
+                AgentStatus.checkinResult(false, why)
                 Notices.refreshStatus(this@MdmService)
                 attempt++
-                delay((30_000L * attempt).coerceAtMost(300_000L))
+                enrollBackoff((30_000L * attempt).coerceAtMost(300_000L))
             }
             enrolling = false
             AgentStatus.enrolling = false
@@ -792,6 +849,8 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
 
     override fun onDestroy() {
         wantConnected = false
+        netCallback?.let { cb -> runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
+        netCallback = null
         aio.app.mdmclient.dpc.device.CustomerDisplay.unwatch(this)
         runCatching { unregisterReceiver(appsReceiver) }
         AgentStatus.wsConnected = false

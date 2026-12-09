@@ -254,8 +254,12 @@ class MainActivity : AppCompatActivity() {
         return when {
             !config.isConfigured && !config.needsEnrollment ->
                 Triple(Tone.BAD, "Not enrolled", "This device has no MDM server to report to yet.")
-            config.needsEnrollment || s.enrolling ->
-                Triple(Tone.INFO, "Enrolling…", s.lastError.ifBlank { "Exchanging the enrollment token for a device key." })
+            config.needsEnrollment || s.enrolling -> {
+                // The failure in plain words (EnrollText) and when it tries again (0.19.13).
+                val now = System.currentTimeMillis()
+                val retry = if (s.nextAttemptAtMs > now) " · " + aio.app.mdmclient.dpc.net.EnrollText.retryIn(s.nextAttemptAtMs, now) else ""
+                Triple(Tone.INFO, "Enrolling…", s.lastError.ifBlank { "Exchanging the enrollment token for a device key." } + retry)
+            }
             s.lastAttemptAtMs == 0L ->
                 Triple(Tone.INFO, "Connecting…", "Waiting for the first check-in with ${serverHost()}.")
             !s.lastAttemptOk ->

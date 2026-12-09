@@ -25,6 +25,8 @@ class ApiClient(private val config: AgentConfig) {
 
     /** Why the last request failed, for the status screen ("HTTP 502", a network error). */
     @Volatile var lastError: String = ""
+    /** Why the last enroll() failed, for the screen's words (EnrollText, 0.19.13); null after a success. */
+    @Volatile var lastEnrollFailure: EnrollFailure? = null
         private set
 
     private val http = OkHttpClient.Builder()
@@ -52,14 +54,17 @@ class ApiClient(private val config: AgentConfig) {
                 .build()
             http.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
+                    lastEnrollFailure = null
                     val text = resp.body?.string().orEmpty()
                     return if (text.isBlank()) JSONObject() else JSONObject(text)
                 }
                 Log.w(TAG, "enroll failed: HTTP ${resp.code}")
+                lastEnrollFailure = EnrollFailure.Http(resp.code)
                 lastError = if (resp.code == 401) "Enrollment token rejected" else "Enrollment failed: HTTP ${resp.code}"
             }
         } catch (e: Exception) {
             Log.w(TAG, "enroll failed: ${e.message}")
+            lastEnrollFailure = EnrollFailure.of(e)
             lastError = "Enrollment failed: ${e.message ?: e.javaClass.simpleName}"
         }
         return null
