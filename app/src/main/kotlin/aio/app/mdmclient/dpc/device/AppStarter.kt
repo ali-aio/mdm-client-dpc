@@ -58,8 +58,20 @@ object AppStarter {
                 return true to "running $pkg"
             }
         }
+        // Already in front before the start: no new event comes. RoleApp keeps the folded state
+        // across its whole history (0.19.27, 21 Dec 2026: a menu board on screen read as failed).
+        if (roleAppRunning(ctx, pkg)) return true to "running $pkg"
         return false to "not running after start: $pkg (${diagnose(ctx, pkg, since)})"
     }
+
+    /** RoleApp's word on pkg: the variant in use or any variant reported running. */
+    private fun roleAppRunning(ctx: Context, pkg: String): Boolean = runCatching {
+        RoleApp.invalidate()
+        val r = RoleApp.report(ctx) ?: return false
+        if (r.optString("package") == pkg && r.optBoolean("running", false)) return true
+        val vs = r.optJSONArray("variants") ?: return false
+        (0 until vs.length()).any { i -> vs.optJSONObject(i)?.let { it.optString("package") == pkg && it.optBoolean("running", false) } == true }
+    }.getOrDefault(false)
 
     /**
      * What the device looked like when a start didn't take (0.19.26): screen, lock screen, the
