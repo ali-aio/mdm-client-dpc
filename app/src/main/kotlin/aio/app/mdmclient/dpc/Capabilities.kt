@@ -43,6 +43,8 @@ object Capabilities {
         "move_fallback",
         // Split APK bundles (.xapk / .apks / .apkm): every part in one session (0.15.0).
         "apk_bundle",
+        // Start an app and confirm it is in front: Fix on Problems (AppStarter, 0.19.25).
+        "app_start",
     )
 
     /**

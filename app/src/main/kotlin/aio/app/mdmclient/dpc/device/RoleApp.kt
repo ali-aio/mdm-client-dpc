@@ -348,6 +348,12 @@ object RoleApp {
         readUntil = end
     }
 
+    /** Forget the cached report, so the next check-in reads it fresh (after AppStarter, 0.19.25). */
+    fun invalidate() = synchronized(this) { cachedAt = 0 }
+
+    /** Whether this agent holds the GET_USAGE_STATS appop (AppStarter's confirmation, 0.19.25). */
+    fun hasUsageAccess(ctx: Context): Boolean = usageAccess(ctx)
+
     /** Whether this agent holds the GET_USAGE_STATS appop (granted by adb at enrollment). */
     private fun usageAccess(ctx: Context): Boolean = runCatching {
         val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
