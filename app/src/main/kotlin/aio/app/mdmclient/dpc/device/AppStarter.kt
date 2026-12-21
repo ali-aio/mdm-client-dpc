@@ -58,8 +58,30 @@ object AppStarter {
                 return true to "running $pkg"
             }
         }
-        return false to "not running after start: $pkg"
+        return false to "not running after start: $pkg (${diagnose(ctx, pkg, since)})"
     }
+
+    /**
+     * What the device looked like when a start didn't take (0.19.26): screen, lock screen, the
+     * app's own events since the start, and which app was last in front. The command's answer
+     * carries it, since this agent can't read the system log on most devices.
+     */
+    private fun diagnose(ctx: Context, pkg: String, since: Long): String = runCatching {
+        val pmgr = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val kg = ctx.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val usm = ctx.getSystemService(UsageStatsManager::class.java)
+        val events = usm?.queryEvents(since - 60_000, System.currentTimeMillis() + QUERY_AHEAD_MS)
+        val e = UsageEvents.Event()
+        val mine = ArrayList<String>()
+        var front = ""
+        while (events != null && events.hasNextEvent()) {
+            events.getNextEvent(e)
+            if (e.eventType == ACTIVITY_RESUMED) front = e.packageName
+            if (e.packageName == pkg && e.timeStamp >= since) mine.add("${e.eventType}@${(e.timeStamp - since) / 100 / 10.0}s")
+        }
+        "screen ${if (pmgr.isInteractive) "on" else "off"}, ${if (kg.isKeyguardLocked) "locked" else "unlocked"}, " +
+            "its events ${if (mine.isEmpty()) "none" else mine.takeLast(8).joinToString(" ")}, in front: ${front.ifEmpty { "?" }}"
+    }.getOrElse { "no detail: ${it.message}" }
 
     /** pkg has an activity resumed since `since` and not paused or stopped after it. */
     private fun inFront(ctx: Context, pkg: String, since: Long): Boolean = runCatching {
