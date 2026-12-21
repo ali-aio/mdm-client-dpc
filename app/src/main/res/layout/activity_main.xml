@@ -1,96 +1,472 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Status screen, C2 "dashboard bento" (picked 16 Dec 2026): a header card like the dashboard's
+     device page (name, serial, restaurant, state, the MDM server, a QR to its page), four tiles
+     (Connection, Battery, Storage, Lock), a short info card, the buttons; the full lists under
+     Details. Rows and tiles are filled in from MainActivity. Nothing here takes text input. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true">
+    android:fillViewport="true"
+    android:fitsSystemWindows="true">
 
     <LinearLayout
+        android:id="@+id/page"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="16dp">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/onboarding_title"
-            android:textSize="24sp"
-            android:textStyle="bold"
-            android:paddingBottom="16dp" />
-
-        <TextView
-            android:id="@+id/statusDeviceOwner"
+        <LinearLayout
+            android:id="@+id/top"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingVertical="8dp"
-            android:textSize="15sp"
-            tools:text="Device Owner: active"
-            xmlns:tools="http://schemas.android.com/tools" />
+            android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/statusSerial"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingVertical="4dp"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/statusConnection"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingVertical="4dp"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/statusEnrollment"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingVertical="4dp"
-            android:paddingBottom="16dp"
-            android:textSize="14sp"
-            android:visibility="gone" />
-
-        <com.google.android.material.textfield.TextInputLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="@string/label_server_url">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/inputServerUrl"
+            <!-- The header: who and where this device is, and the server it reports to -->
+            <LinearLayout
+                android:id="@+id/badge"
+                style="@style/Ui.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:inputType="textUri"
-                android:singleLine="true" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="18dp">
 
-        <com.google.android.material.textfield.TextInputLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="@string/label_api_key"
-            app:endIconMode="password_toggle"
-            xmlns:app="http://schemas.android.com/apk/res-auto">
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
 
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/inputApiKey"
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_brand" />
+
+                        <TextView
+                            style="@style/Ui.Text.Kicker"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/badge_brand" />
+
+                        <TextView
+                            android:id="@+id/headerTag"
+                            style="@style/Ui.Text"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/deviceName"
+                        style="@style/Ui.Text.Title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:textSize="20sp" />
+
+                    <TextView
+                        android:id="@+id/badgeSerial"
+                        style="@style/Ui.Text"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:fontFamily="monospace"
+                        android:textColor="@color/ui_text2"
+                        android:textIsSelectable="true"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <!-- Where it is: its restaurant, or Not placed yet -->
+                    <LinearLayout
+                        android:id="@+id/groupCard"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/groupSub"
+                            style="@style/Ui.Text.Meta"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+
+                        <TextView
+                            android:id="@+id/groupName"
+                            style="@style/Ui.Text"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:textFontWeight="600"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <!-- The state -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:id="@+id/statusDot"
+                            android:layout_width="10dp"
+                            android:layout_height="10dp" />
+
+                        <TextView
+                            android:id="@+id/statusTitle"
+                            style="@style/Ui.Text"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:textFontWeight="600"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/statusDetail"
+                        style="@style/Ui.Text.Meta"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginTop="2dp" />
+
+                    <!-- The MDM it reports to (user, 16 Dec 2026: "show the mdm url on main page") -->
+                    <TextView
+                        android:id="@+id/serverUrl"
+                        style="@style/Ui.Text"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_console"
+                        android:fontFamily="monospace"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="5dp"
+                        android:textColor="@color/ui_text"
+                        android:textIsSelectable="true"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/qrRow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <ImageView
+                        android:id="@+id/qrImage"
+                        android:layout_width="96dp"
+                        android:layout_height="96dp"
+                        android:background="@drawable/bg_qr"
+                        android:contentDescription="@string/badge_qr"
+                        android:padding="6dp" />
+
+                    <TextView
+                        android:id="@+id/qrHost"
+                        style="@style/Ui.Text.Meta"
+                        android:layout_width="96dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center"
+                        android:text="@string/badge_qr_short"
+                        android:textSize="10.5sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- What is still needed, when something is: device owner, or enrollment -->
+            <LinearLayout
+                android:id="@+id/setupCard"
+                style="@style/Ui.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:inputType="textPassword"
-                android:singleLine="true" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:layout_marginTop="12dp"
+                android:visibility="gone">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/buttonSave"
+                <TextView
+                    android:id="@+id/setupTitle"
+                    style="@style/Ui.Text.H2"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+
+                <TextView
+                    android:id="@+id/setupBody"
+                    style="@style/Ui.Text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="@color/ui_text2"
+                    android:textSize="13.5sp" />
+
+                <TextView
+                    android:id="@+id/setupCommand"
+                    style="@style/Ui.Text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_console"
+                    android:fontFamily="monospace"
+                    android:padding="12dp"
+                    android:textIsSelectable="true"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
+
+            <!-- Four tiles and the short info card: stacked on a phone, side by side when wide -->
+            <LinearLayout
+                android:id="@+id/right"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:id="@+id/tiles"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <LinearLayout style="@style/Ui.Tile" android:layout_marginEnd="6dp">
+                            <TextView style="@style/Ui.Text.Meta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/tile_connection" />
+                            <TextView android:id="@+id/tileConnValue" style="@style/Ui.Tile.Value" />
+                            <TextView android:id="@+id/tileConnSub" style="@style/Ui.Tile.Sub" />
+                        </LinearLayout>
+
+                        <LinearLayout style="@style/Ui.Tile" android:layout_marginStart="6dp">
+                            <TextView style="@style/Ui.Text.Meta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/tile_battery" />
+                            <TextView android:id="@+id/tileBattValue" style="@style/Ui.Tile.Value" />
+                            <TextView android:id="@+id/tileBattSub" style="@style/Ui.Tile.Sub" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="horizontal">
+
+                        <LinearLayout style="@style/Ui.Tile" android:layout_marginEnd="6dp">
+                            <TextView style="@style/Ui.Text.Meta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/tile_storage" />
+                            <TextView android:id="@+id/tileStoreValue" style="@style/Ui.Tile.Value" />
+                            <TextView android:id="@+id/tileStoreSub" style="@style/Ui.Tile.Sub" />
+                        </LinearLayout>
+
+                        <LinearLayout style="@style/Ui.Tile" android:layout_marginStart="6dp">
+                            <TextView style="@style/Ui.Text.Meta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/tile_lock" />
+                            <TextView android:id="@+id/tileLockValue" style="@style/Ui.Tile.Value" />
+                            <TextView android:id="@+id/tileLockSub" style="@style/Ui.Tile.Sub" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/infoCard"
+                    style="@style/Ui.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:paddingVertical="8dp">
+
+                    <LinearLayout
+                        android:id="@+id/rowsInfo"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/buttonCheckin"
+                    style="@style/Ui.Button.Primary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:nextFocusRight="@+id/buttonDetails"
+                    android:text="@string/action_checkin" />
+
+                <TextView
+                    android:id="@+id/buttonDetails"
+                    style="@style/Ui.Button.Secondary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:nextFocusLeft="@id/buttonCheckin"
+                    android:nextFocusRight="@+id/buttonSettings"
+                    android:text="@string/action_details" />
+
+                <TextView
+                    android:id="@+id/buttonSettings"
+                    style="@style/Ui.Button.Secondary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:nextFocusLeft="@id/buttonDetails"
+                    android:text="@string/action_settings" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Details: two columns on a wide screen (TV, tablet), one on a phone: set in MainActivity -->
+        <LinearLayout
+            android:id="@+id/columns"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="@string/action_save" />
+            android:orientation="vertical"
+            android:visibility="gone">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/buttonTest"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+            <LinearLayout
+                android:id="@+id/col1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    style="@style/Ui.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+
+                    <TextView
+                        style="@style/Ui.Text.H2"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/card_management" />
+
+                    <LinearLayout
+                        android:id="@+id/rowsManagement"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+
+                <LinearLayout
+                    style="@style/Ui.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp">
+
+                    <TextView
+                        style="@style/Ui.Text.H2"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/card_device" />
+
+                    <LinearLayout
+                        android:id="@+id/rowsDevice"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/col2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    style="@style/Ui.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+
+                    <TextView
+                        style="@style/Ui.Text.H2"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/card_policies" />
+
+                    <LinearLayout
+                        android:id="@+id/rowsPolicies"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+
+                <LinearLayout
+                    style="@style/Ui.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp">
+
+                    <TextView
+                        style="@style/Ui.Text.H2"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/card_capabilities" />
+
+                    <TextView
+                        style="@style/Ui.Text.Meta"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/card_capabilities_sub" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/capabilities"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:focusable="false" />
+                </LinearLayout>
+
+                <LinearLayout
+                    style="@style/Ui.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp">
+
+                    <TextView
+                        style="@style/Ui.Text.H2"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/card_privacy" />
+
+                    <LinearLayout
+                        android:id="@+id/privacy"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/footer"
+            style="@style/Ui.Text.Meta"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/action_test" />
+            android:layout_marginTop="20dp"
+            android:gravity="center"
+            android:textColor="@color/ui_faint"
+            android:textSize="11.5sp" />
     </LinearLayout>
 </ScrollView>

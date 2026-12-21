@@ -11,15 +11,15 @@ val mdmServerUrl: String = (project.findProperty("mdmServerUrl") as String?) ?: 
 val mdmApiKey: String = (project.findProperty("mdmApiKey") as String?) ?: ""
 
 android {
-    namespace = "com.skorra.agent"
+    namespace = "aio.app.mdmclient.dpc"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.skorra.agent"
+        applicationId = "aio.app.mdmclient.dpc"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 91
+        versionName = "0.19.24"
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$mdmServerUrl\"")
         buildConfigField("String", "DEFAULT_API_KEY", "\"$mdmApiKey\"")
@@ -39,7 +39,7 @@ android {
             if (ks != null) {
                 storeFile = file(ks)
                 storePassword = System.getenv("KEYSTORE_PASS")
-                keyAlias = System.getenv("KEY_ALIAS") ?: "skorra"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "aio-mdm-dpc"
                 keyPassword = System.getenv("KEY_PASS") ?: System.getenv("KEYSTORE_PASS")
             }
         }
@@ -58,6 +58,16 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+
+    lint {
+        // The agent is a Device Owner: it grants itself location at runtime
+        // (DeviceOwner.ensureLocationAccess) and receives READ_LOGS, READ_DROPBOX_DATA and
+        // the rest from tools/enroll-adb.sh. Lint only reads the manifest, so every one of
+        // those calls looks unpermitted to it. Downgraded to a warning deliberately, so the
+        // remaining lint errors stay meaningful enough to fail the build on.
+        warning += "MissingPermission"
+        abortOnError = true
     }
 
     compileOptions {
@@ -79,7 +89,14 @@ dependencies {
     // Transport: OkHttp gives us HTTP + WebSocket + gzip + retries, replacing the hand-rolled
     // RFC-6455 client used by the system-app client.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.zxing:core:3.5.3") // S3: the badge's QR to the dashboard page
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // Lightweight JSON via org.json (bundled in Android) — no extra dep needed for now.
+
+    // JVM unit tests: the decisions that must not be wrong (UpdateCheck) are kept free
+    // of Android types precisely so they can be tested without a device or Robolectric.
+    testImplementation("junit:junit:4.13.2")
+    // The real org.json: android.jar's copy is stubs that throw under a JVM test.
+    testImplementation("org.json:json:20240303")
 }

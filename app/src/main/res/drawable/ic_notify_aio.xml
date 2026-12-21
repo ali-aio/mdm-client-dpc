@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status bar / notification glyph: the outline shield with the AIO dot (I1, 26 Oct 2026). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M12,3.2 L19,6 v5.2 c0,4.7 -3,7.9 -7,9.6 c-4,-1.7 -7,-4.9 -7,-9.6 V6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,9.1 a2.5,2.5 0 1 1 0,5 a2.5,2.5 0 1 1 0,-5 z" />
+</vector>
