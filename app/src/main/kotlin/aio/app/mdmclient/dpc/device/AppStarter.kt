@@ -4,6 +4,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -93,8 +94,57 @@ object AppStarter {
             if (e.packageName == pkg && e.timeStamp >= since) mine.add("${e.eventType}@${(e.timeStamp - since) / 100 / 10.0}s")
         }
         "screen ${if (pmgr.isInteractive) "on" else "off"}, ${if (kg.isKeyguardLocked) "locked" else "unlocked"}, " +
-            "its events ${if (mine.isEmpty()) "none" else mine.takeLast(8).joinToString(" ")}, in front: ${front.ifEmpty { "?" }}"
+            "its events ${if (mine.isEmpty()) "none" else mine.takeLast(8).joinToString(" ")}, in front: ${front.ifEmpty { "?" }}" +
+            history(ctx)
     }.getOrElse { "no detail: ${it.message}" }
+
+    /**
+     * What Android's usage log says was in front over its whole window (0.19.29, 22 Dec 2026):
+     * the last apps resumed and still not paused, the last few front changes, and the per-app
+     * "last visible" totals. On D3 PRO terminals the POS app is on screen but never in the log;
+     * this shows what the log does hold there.
+     */
+    private fun history(ctx: Context): String = runCatching {
+        val usm = ctx.getSystemService(UsageStatsManager::class.java) ?: return ""
+        val now = System.currentTimeMillis()
+        val ev = usm.queryEvents(now - 10L * 24 * 3600_000, now + QUERY_AHEAD_MS) ?: return ""
+        val e = UsageEvents.Event()
+        val open = LinkedHashMap<String, Long>() // pkg/cls resumed and not paused since
+        val last = ArrayList<String>()
+        var n = 0
+        while (ev.hasNextEvent()) {
+            ev.getNextEvent(e)
+            if (e.timeStamp > now + 60_000) continue
+            n++
+            val k = e.packageName + "/" + (e.className ?: "").substringAfterLast('.')
+            when (e.eventType) {
+                ACTIVITY_RESUMED -> { open.remove(k); open[k] = e.timeStamp; last.add("R ${e.packageName} ${ago(now, e.timeStamp)}") }
+                ACTIVITY_PAUSED, ACTIVITY_STOPPED -> open.remove(k)
+                15 -> last.add("screen on ${ago(now, e.timeStamp)}")
+                16 -> last.add("screen off ${ago(now, e.timeStamp)}")
+                26, 27 -> last.add((if (e.eventType == 27) "boot " else "shutdown ") + ago(now, e.timeStamp))
+            }
+        }
+        val agg = usm.queryAndAggregateUsageStats(now - 10L * 24 * 3600_000, now + QUERY_AHEAD_MS)
+        val vis = agg.values.map { u ->
+            var t = u.lastTimeUsed
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) t = maxOf(t, u.lastTimeVisible)
+            u.packageName to t
+        }.filter { it.second in 1..(now + 60_000) }.sortedByDescending { it.second }.take(5)
+        "; log: $n events, open now: " + open.entries.toList().takeLast(3).joinToString(", ") { "${it.key} ${ago(now, it.value)}" }.ifEmpty { "none" } +
+            "; last: " + last.takeLast(6).joinToString(", ") +
+            "; last visible: " + vis.joinToString(", ") { "${it.first} ${ago(now, it.second)}" }
+    }.getOrElse { "; history: ${it.message}" }
+
+    private fun ago(now: Long, t: Long): String {
+        val s = (now - t) / 1000
+        return when {
+            s < 120 -> "${s}s"
+            s < 7200 -> "${s / 60}m"
+            s < 172800 -> "${s / 3600}h"
+            else -> "${s / 86400}d"
+        }
+    }
 
     /** pkg has an activity resumed since `since` and not paused or stopped after it. */
     private fun inFront(ctx: Context, pkg: String, since: Long): Boolean = runCatching {
