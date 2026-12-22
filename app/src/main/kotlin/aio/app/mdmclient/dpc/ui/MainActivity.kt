@@ -665,6 +665,7 @@ class MainActivity : AppCompatActivity() {
             "kiosk" to "Kiosk",
             "install_apk" to "App install",
             "uninstall" to "App removal",
+            "app_start" to "Start apps",
             "self_update" to "Agent updates",
             "reboot" to "Reboot",
             "wipe" to "Remote wipe",

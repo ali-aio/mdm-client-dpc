@@ -64,6 +64,7 @@ class CommandExecutor(
             "app_update" -> selfUpdate(id, frame, payload)
             "uninstall" -> uninstall(id, payload)
             "app_data_clear" -> appDataClear(id, payload)
+            "app_start" -> appStart(id, payload)
             "reboot" -> reboot(id)
             "wipe" -> wipe(id)
             "unenroll" -> unenroll(id)
@@ -273,6 +274,19 @@ class CommandExecutor(
                 // The cleared app was stopped; if it is the locked app, open it again.
                 try { reassertLock() } catch (_: Exception) {}
             } else acker.ackCommand(id, "failed", output = err, pkg = pkg)
+        }
+    }
+
+    /** Start an app and confirm it is in front (Fix on the dashboard's Problems page, 0.19.25). */
+    private fun appStart(id: String, payload: JSONObject) {
+        val pkg = payload.optString("package")
+        if (pkg.isBlank()) {
+            acker.ackCommand(id, "failed", output = "missing package")
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val (ok, out) = aio.app.mdmclient.dpc.device.AppStarter.start(ctx, pkg)
+            acker.ackCommand(id, if (ok) "completed" else "failed", output = out, pkg = pkg)
         }
     }
 
