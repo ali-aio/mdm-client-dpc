@@ -40,6 +40,7 @@ object AppStarter {
         val launch = pm.getLaunchIntentForPackage(pkg) ?: pm.getLeanbackLaunchIntentForPackage(pkg)
             ?: return false to "no launcher entry: $pkg"
         wake(ctx)
+        Thread.sleep(800) // the screensaver closing
         val since = System.currentTimeMillis() - 1_000
         try {
             ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
@@ -112,12 +113,15 @@ object AppStarter {
         resumed.isNotEmpty()
     }.getOrDefault(false)
 
-    /** Turns the screen on for the start (a board whose screen went off still shows the app after). */
+    /**
+     * Wakes the device for the start, every time: a screensaver (Google TV's ambient photos on
+     * a menu board) counts as "interactive", and the app then opens behind it and never comes
+     * to the front (0.19.28, 22 Dec 2026, ADRB0AAMY00069). A wake-up ends the screensaver.
+     */
     @Suppress("DEPRECATION")
     private fun wake(ctx: Context) {
         runCatching {
             val pmgr = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (pmgr.isInteractive) return
             pmgr.newWakeLock(
                 PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
                 "aio-mdm:app-start",
