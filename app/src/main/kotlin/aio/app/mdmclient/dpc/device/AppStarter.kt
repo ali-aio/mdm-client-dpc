@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import aio.app.mdmclient.dpc.input.MdmAccessibilityService
 import android.util.Log
 
 /**
@@ -50,11 +51,11 @@ object AppStarter {
             return false to "start refused: ${e.message}"
         }
         RoleApp.invalidate()
-        if (!RoleApp.hasUsageAccess(ctx)) return false to "can't confirm: started $pkg, but this agent has no usage access"
+        if (!RoleApp.hasUsageAccess(ctx) && MdmAccessibilityService.current == null) return false to "can't confirm: started $pkg, but this agent has no usage access"
         val until = SystemClock.elapsedRealtime() + WAIT_MS
         while (SystemClock.elapsedRealtime() < until) {
             Thread.sleep(EVERY_MS)
-            if (inFront(ctx, pkg, since)) {
+            if (MdmAccessibilityService.front() == pkg || inFront(ctx, pkg, since)) {
                 RoleApp.invalidate()
                 Log.i(TAG, "started $pkg")
                 return true to "running $pkg"
@@ -94,7 +95,7 @@ object AppStarter {
             if (e.packageName == pkg && e.timeStamp >= since) mine.add("${e.eventType}@${(e.timeStamp - since) / 100 / 10.0}s")
         }
         "screen ${if (pmgr.isInteractive) "on" else "off"}, ${if (kg.isKeyguardLocked) "locked" else "unlocked"}, " +
-            "its events ${if (mine.isEmpty()) "none" else mine.takeLast(8).joinToString(" ")}, in front: ${front.ifEmpty { "?" }}" +
+            "its events ${if (mine.isEmpty()) "none" else mine.takeLast(8).joinToString(" ")}, in front: ${front.ifEmpty { "?" }}, accessibility sees: ${MdmAccessibilityService.front() ?: if (MdmAccessibilityService.current == null) "off" else "?"}" +
             history(ctx)
     }.getOrElse { "no detail: ${it.message}" }
 

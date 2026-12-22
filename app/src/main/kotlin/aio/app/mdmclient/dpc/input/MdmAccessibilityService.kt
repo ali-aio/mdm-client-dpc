@@ -49,6 +49,7 @@ class MdmAccessibilityService : AccessibilityService(), AgentBus.InputSink {
     override fun onServiceConnected() {
         super.onServiceConnected()
         AgentBus.input = this
+        current = this
         StaffMode.onChange = { main.post { refreshStaffUi() } }
         refreshStaffUi()
         Log.i(TAG, "accessibility input connected")
@@ -56,6 +57,7 @@ class MdmAccessibilityService : AccessibilityService(), AgentBus.InputSink {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         if (AgentBus.input === this) AgentBus.input = null
+        if (current === this) current = null
         StaffMode.onChange = null
         removeCorner(); removePill()
         return super.onUnbind(intent)
@@ -493,7 +495,23 @@ class MdmAccessibilityService : AccessibilityService(), AgentBus.InputSink {
         })
     }
 
+    /**
+     * The app in front: the package of the focused (else the topmost) application window
+     * (0.19.29, 22 Dec 2026). Sunmi D3 PRO terminals keep almost nothing in the usage event log
+     * (the POS app on screen all day had no event), so RoleApp and AppStarter ask this first.
+     */
+    fun frontPackage(): String? = runCatching {
+        val apps = windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+        val w = apps.firstOrNull { it.isFocused } ?: apps.firstOrNull { it.isActive } ?: apps.firstOrNull()
+        val pkg = w?.root?.packageName?.toString() ?: rootInActiveWindow?.packageName?.toString()
+        pkg?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
     companion object {
+        /** The connected service, when accessibility is on. */
+        @Volatile var current: MdmAccessibilityService? = null
+        /** The app in front as accessibility sees it, or null when that can't be read. */
+        fun front(): String? = current?.frontPackage()
         private const val TAG = "MdmA11y"
         private const val TAP_SLOP = 16.0
         private const val HOLD_AFTER_MS = 350L   // a remote press longer than this is a hold

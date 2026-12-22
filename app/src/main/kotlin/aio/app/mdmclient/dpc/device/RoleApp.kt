@@ -215,6 +215,9 @@ object RoleApp {
         // crash's time (came back after it, or not).
         val lastUsed = if (usage) lastUsedByPackage(ctx, pkgs.map { it.packageName }) else emptyMap()
 
+        // What accessibility says is in front (0.19.29): the usage log misses it on some devices.
+        val front = aio.app.mdmclient.dpc.input.MdmAccessibilityService.front()
+        val interactive = runCatching { (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive }.getOrDefault(true)
         val variants = JSONArray()
         var active: JSONObject? = null
         var activeRank = Long.MIN_VALUE
@@ -230,6 +233,12 @@ object RoleApp {
             if (st != null) {
                 fg = st.resumed.isNotEmpty() && !screenOff
                 running = st.resumed.isNotEmpty() || st.fgServices > 0 || (screenOff && st.frontAtScreenOff)
+            }
+            if (pi.packageName == front) {
+                running = true
+                fg = interactive
+            }
+            if (st != null || pi.packageName == front) {
                 v.put("running", running)
                 v.put("foreground", fg)
             }
@@ -254,6 +263,7 @@ object RoleApp {
             put("package", a.getString("package"))
             put("version_name", a.optString("version_name"))
             put("version_code", a.optLong("version_code"))
+            if (front != null && a.optString("package") == front) put("running_from", "accessibility")
             if (a.has("running")) put("running", a.getBoolean("running"))
             else if (notOpened) {
                 put("running", false)
