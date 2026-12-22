@@ -45,7 +45,8 @@ class KioskManager(private val ctx: Context, private val deviceOwner: DeviceOwne
             // The package installer too, so the locked app's own updater can show its install
             // screen (Nugget's in-app update hit "Lock Task Mode violation … packageinstaller"
             // and looped). The installer opens nothing else: Settings and Home stay outside.
-            dpm.setLockTaskPackages(admin, (allowedPackages + ctx.packageName + installerPackages()).distinct().toTypedArray())
+            // And Android's permission dialog: a just-updated app often asks on its first start.
+            dpm.setLockTaskPackages(admin, (allowedPackages + ctx.packageName + installerPackages() + permissionPackages()).distinct().toTypedArray())
             runCatching { dpm.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_NONE) }
             runCatching { dpm.setStatusBarDisabled(admin, true) }
             // Route Home (button + boot) to our pinning host.
@@ -86,6 +87,19 @@ class KioskManager(private val ctx: Context, private val deviceOwner: DeviceOwne
             val i = Intent(Intent.ACTION_INSTALL_PACKAGE)
                 .setDataAndType(android.net.Uri.parse("content://x/y.apk"), "application/vnd.android.package-archive")
             pm.resolveActivity(i, 0)?.activityInfo?.packageName
+        }.getOrNull()?.let { if (it != "android" && it !in out) out += it }
+        return out
+    }
+
+    /** Android's permission screens (AOSP's, Google's, or whatever answers a permission request). */
+    private fun permissionPackages(): List<String> {
+        val pm = ctx.packageManager
+        val out = mutableListOf<String>()
+        for (p in listOf("com.android.permissioncontroller", "com.google.android.permissioncontroller")) {
+            if (runCatching { pm.getPackageInfo(p, 0) }.isSuccess) out += p
+        }
+        runCatching {
+            pm.resolveActivity(Intent("android.content.pm.action.REQUEST_PERMISSIONS"), 0)?.activityInfo?.packageName
         }.getOrNull()?.let { if (it != "android" && it !in out) out += it }
         return out
     }
