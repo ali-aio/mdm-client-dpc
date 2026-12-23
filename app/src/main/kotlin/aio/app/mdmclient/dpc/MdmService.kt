@@ -405,6 +405,7 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
     // the config asks for is compared with the lock task the device is really in.
 
     private var lockGuardJob: Job? = null
+    private var relockAfterInstallJob: Job? = null // main thread only
     private var lastReassertMs = 0L
     private val pkgReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -412,7 +413,24 @@ class MdmService : LifecycleService(), WsClient.Listener, Acker {
             val locked = StaffMode.lockedTo(c, AgentConfig.get(c)) ?: return
             if (pkg in locked) {
                 Log.i(TAG, "locked app $pkg (re)installed: lock back on")
-                lifecycleScope.launch(Dispatchers.Main) { delay(3_000L); reassertLock() }
+                // One job per install: an update sends ADDED + REPLACED (and again on some ROMs).
+                relockAfterInstallJob?.cancel()
+                relockAfterInstallJob = lifecycleScope.launch(Dispatchers.Main) {
+                    delay(3_000L); reassertLock()
+                    // The update killed the app, and a permission dialog it had open stays in its
+                    // task on its own: taps land, it never closes, and relaunching the app only
+                    // brings that task back (0.19.33, 23 Dec, TV box ADRB0AASI00006). With one app
+                    // locked, start it with its task cleared: it was just restarted anyway.
+                    val apps = locked.filter { it.isNotBlank() && it != c.packageName }.distinct()
+                    if (apps == listOf(pkg)) {
+                        delay(1_000L)
+                        c.packageManager.getLaunchIntentForPackage(pkg)?.let { launch ->
+                            runCatching {
+                                c.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                            }.onFailure { Log.w(TAG, "relaunch $pkg: ${it.message}") }
+                        }
+                    }
+                }
             }
         }
     }
